@@ -1359,6 +1359,17 @@ target_compile_options(pl_instance_modules_test PRIVATE -Wall -Wextra)
 add_test(NAME instance_modules COMMAND pl_instance_modules_test)
 
 # ---------------------------------------------------------------------------
+# Carbon Audit Package 1 (C1..C5): Audio-Qualitaet Q1..Q4 (128/256 Block).
+# WSOLA-TB-Ausrichtung, Humanize-Hermite, PSOLA/WSOLA-AA-Uebergang und
+# PSYNC-Nullphase/Peak-Locking. Reines C11, RT-Guard, Label "core".
+# ---------------------------------------------------------------------------
+add_executable(pl_carbon1_audio_quality_test carbon1_audio_quality_test.c)
+target_link_libraries(pl_carbon1_audio_quality_test PRIVATE pl_dsp m)
+target_compile_options(pl_carbon1_audio_quality_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_carbon1_audio_quality_test)
+add_test(NAME carbon1_audio_quality COMMAND pl_carbon1_audio_quality_test)
+
+# ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #
 #   core : Standardlabel fuer JEDEN registrierten Test ausser dem langsamen

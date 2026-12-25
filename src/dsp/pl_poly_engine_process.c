@@ -1095,12 +1095,10 @@ static void poly_process_frame(PL_PolyEngine* eng, int nV, int humActive)
                 for (vv = 0; vv < nV; vv++) {
                     if (!pl_voice_pool_voice_needs_process(eng->pool, vv))
                         continue;
+                    if (!any || eng->frameFactor[vv] < minF) minF = eng->frameFactor[vv];
                     any = 1;
-                    if (eng->frameFactor[vv] < minF)
-                        minF = eng->frameFactor[vv];
                 }
-                if (!any)
-                    minF = 1.0f;
+                if (!any || !isfinite(minF) || minF <= 0.0f) minF = 1.0f;
                 motorDelay = pl_wsola_effective_delay(eng->sampleRate,
                                                       (double)minF);
             } else {

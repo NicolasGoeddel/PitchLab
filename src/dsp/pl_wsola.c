@@ -125,6 +125,7 @@ int pl_wsola_effective_delay(double sampleRate, double factor)
 static void wsola_update_aa_filter(PL_WsolaVoice* v, double effFactor)
 {
     static const double qStages[2] = { 0.541196100146197, 1.3065629648763766 };
+    const double kFc = 0.40;
     double fc, w0, cs, sn;
     int s;
 
@@ -132,11 +133,17 @@ static void wsola_update_aa_filter(PL_WsolaVoice* v, double effFactor)
         return;
     if (effFactor < 1.0)
         effFactor = 1.0;
-    fc = 0.40 * v->sampleRate / effFactor;
+    if (effFactor <= 1.02) {
+        fc = 0.46 * v->sampleRate;
+    } else if (effFactor < 1.12) {
+        const double tFc = (effFactor - 1.02) / 0.10;
+        fc = (1.0 - tFc) * (0.46 * v->sampleRate) + tFc * (kFc * v->sampleRate / effFactor);
+    } else {
+        fc = kFc * v->sampleRate / effFactor;
+    }
     if (fc < 200.0)
         fc = 200.0;
-    if (fc > 0.45 * v->sampleRate)
-        fc = 0.45 * v->sampleRate;
+    if (fc > 0.46 * v->sampleRate) fc = 0.46 * v->sampleRate;
 
     w0 = 2.0 * PL_WSOLA_PI * fc / v->sampleRate;
     cs = cos(w0);
@@ -749,7 +756,7 @@ void pl_wsola_voice_process_with_ref(PL_WsolaVoice* v,
 
         /* 2. Anti-aliasing filter update (only when factor > 1.02). */
         effFactor = (v->factorCur > 1.02) ? v->factorCur : 1.0;
-        if (v->aaLastFactor <= 0.0 || fabs(effFactor - v->aaLastFactor) > 0.01)
+        if (v->aaLastFactor <= 0.0 || fabs(effFactor - v->aaLastFactor) > 0.005)
             wsola_update_aa_filter(v, effFactor);
 
         if (v->factorCur <= 1.02)
@@ -780,13 +787,11 @@ void pl_wsola_voice_process_with_ref(PL_WsolaVoice* v,
                     v->aaZ2[ch][st] = v->aaB2[st] * xs - v->aaA2[st] * ys;
                     if (fabs(v->aaZ1[ch][st]) < 1e-20) v->aaZ1[ch][st] = 0.0;
                     if (fabs(v->aaZ2[ch][st]) < 1e-20) v->aaZ2[ch][st] = 0.0;
-                    yf = ys;
+                    yf = (aaMix > 0.0) ? ((1.0 - aaMix) * xs + aaMix * ys) : xs;
                 }
                 if (!isfinite(yf))
                     yf = 0.0;
-                v->inRing[ch][wIdx] = (aaMix > 0.0)
-                    ? (float)((1.0 - aaMix) * (double)clean + aaMix * yf)
-                    : clean;
+                v->inRing[ch][wIdx] = (aaMix > 0.0) ? (float)yf : clean;
             }
             v->inWritePos++;
         }

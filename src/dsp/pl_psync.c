@@ -13,10 +13,17 @@
  *     pro Block gewaehlt - kein FFT-Create im Audio-Pfad. Dadurch kostet ein
  *     hoher Ton (kleines L, kleiner Hop, viele Frames/s) pro Frame
  *     entsprechend weniger, statt mit voller Obergroessen-FFT.
- *   - Phasen-Akkumulation je Analyse-Bin, fraktionales Bin-Mapping (Quelle
- *     k -> Ziel k*Faktor), Overlap-Add mit Hann-Synthesefenster.
- *   - Normierung ueber die Summe der Fensterquadrate an jeder Ausgangsposition
- *     (kein festes 2/osamp), damit beliebige Hops sauber rekonstruieren.
+ *   - Analyse in Nullphasen-Koordinaten: Die Hann-Fensterung der Laenge L
+ *     wird zirkulaer um -L/2 mod Ncur verschoben (Fenstermitte auf Index 0).
+ *     Die Phasenfortschreibung nutzt den exakten Mittelpunkt-Abstand
+ *     aufeinanderfolgender Frames (hop + (L/2 - L_prev/2)).
+ *   - Rigid Peak Phase-Locking (Laroche & Dolson): lokale Betragsmaxima,
+ *     Zuordnung jedes Bins zum naechsten Peak, starre Abbildung des
+ *     Hauptkeulen-Profils auf k' = pk*Faktor + (k - pk). Die Synthese wird
+ *     vor dem Overlap-Add um +L/2 zurueckverschoben.
+ *   - Overlap-Add mit Hann-Synthesefenster; Normierung ueber die Summe der
+ *     Fensterquadrate an jeder Ausgangsposition (kein festes 2/osamp), damit
+ *     beliebige Hops sauber rekonstruieren.
  *
  * KLICKFREIER GROESSENWECHSEL (WP: Knacks)
  *   Fruehere Fassung setzte beim Wechsel der FFT-Groesse die Phasenhistorie
@@ -61,6 +68,7 @@
 #include "pl_fft.h"     /* float_complex, pl_fft_* */
 
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -99,6 +107,7 @@ typedef struct {
     float*  lastPhase;   /* NfftMax/2+1                                   */
     double* sumPhase;    /* NfftMax/2+1                                   */
     int     Nfft;        /* FFT-Groesse dieser Pipeline (0 = unbenutzt)   */
+    int lastHalfL; /* halbe Fensterlaenge des letzten Frames        */
 } PL_PsyncPipe;
 
 /* Ein Kanal-Zustand. Alle Zeitzaehler sind pro Kanal, laufen aber wegen
@@ -141,6 +150,13 @@ struct PL_Psync {
     float_complex* fd;    /* Nfft/2 + 1 komplexe Bins                     */
     float_complex* syn;   /* Nfft/2 + 1 komplexe Bins                     */
     float*         win;   /* Nfft: Analysier/Synthese-Fenster (0..L-1 belegt) */
+
+    /* Vorallokierte Kratzpuffer fuer Zero-Phase/Peak-Locking (Audio-Thread). */
+    float* mag; /* Nfft/2 + 1: Betraege                      */
+    float* anaPhase; /* Nfft/2 + 1: Nullphasen                    */
+    uint8_t* isPeak; /* Nfft/2 + 1: lokale Betragsmaxima          */
+    int* nearPeak; /* Nfft/2 + 1: Index des naechsten Peaks     */
+    float* peakShift; /* Nfft/2 + 1: starrer Shift je Peak (Bins)  */
 
     /* Groessenwahl / Ueberblendung -------------------------------------- */
     int     crossfadeEnabled;  /* 1 = klickfrei (Default), 0 = Alt-Verhalten */
@@ -231,6 +247,16 @@ static void psync_free_buffers(PL_Psync* p)
     p->fd = NULL;
     free(p->syn);
     p->syn = NULL;
+    free(p->mag);
+    p->mag = NULL;
+    free(p->anaPhase);
+    p->anaPhase = NULL;
+    free(p->isPeak);
+    p->isPeak = NULL;
+    free(p->nearPeak);
+    p->nearPeak = NULL;
+    free(p->peakShift);
+    p->peakShift = NULL;
     for (c = 0; c < PL_PSYNC_MAX_LEVELS; ++c) {
         if (p->fftSet[c] != NULL)
             pl_rfft_destroy(&p->fftSet[c]);
@@ -289,10 +315,16 @@ static int psync_configure(PL_Psync* p, double sampleRate, int nChannels,
     }
 
     p->win = (float*)calloc((size_t)p->Nfft, sizeof(float));
-    p->td  = (float*)calloc((size_t)p->Nfft, sizeof(float));
-    p->fd  = (float_complex*)calloc((size_t)(half + 1), sizeof(float_complex));
+    p->td = (float*)calloc((size_t)p->Nfft, sizeof(float));
+    p->fd = (float_complex*)calloc((size_t)(half + 1), sizeof(float_complex));
     p->syn = (float_complex*)calloc((size_t)(half + 1), sizeof(float_complex));
-    if (p->win == NULL || p->td == NULL || p->fd == NULL || p->syn == NULL) {
+    p->mag = (float*)calloc((size_t)(half + 1), sizeof(float));
+    p->anaPhase = (float*)calloc((size_t)(half + 1), sizeof(float));
+    p->isPeak = (uint8_t*)calloc((size_t)(half + 1), sizeof(uint8_t));
+    p->nearPeak = (int*)calloc((size_t)(half + 1), sizeof(int));
+    p->peakShift = (float*)calloc((size_t)(half + 1), sizeof(float));
+    if (p->win == NULL || p->td == NULL || p->fd == NULL || p->syn == NULL || p->mag == NULL ||
+        p->anaPhase == NULL || p->isPeak == NULL || p->nearPeak == NULL || p->peakShift == NULL) {
         psync_free_buffers(p);
         return 0;
     }
@@ -311,6 +343,7 @@ static int psync_configure(PL_Psync* p, double sampleRate, int nChannels,
             pp->lastPhase = (float*)calloc((size_t)(half + 1), sizeof(float));
             pp->sumPhase  = (double*)calloc((size_t)(half + 1), sizeof(double));
             pp->Nfft = 0;
+            pp->lastHalfL = 0;
             if (pp->acc == NULL || pp->norm == NULL ||
                 pp->lastPhase == NULL || pp->sumPhase == NULL) {
                 psync_free_buffers(p);
@@ -384,6 +417,7 @@ static void psync_clear_pipe(PL_Psync* p, PL_PsyncPipe* pp, int nfft)
     if (pp->sumPhase != NULL)
         memset(pp->sumPhase, 0, (size_t)bins * sizeof(double));
     pp->Nfft = 0;
+    pp->lastHalfL = 0;
 }
 
 void pl_psync_reset(PL_Psync* p)
@@ -652,28 +686,38 @@ static void psync_start_crossfade(PL_Psync* p, int oldLevel, int newLevel,
 
 /* Bildet und verarbeitet einen Frame fuer eine Kanal-Pipeline (Audio-Thread).
  * L <= Ncur, fft passt zu Ncur. fresh (Nfft != Ncur) bedeutet: erste Frame
- * dieser Groesse -> Phasenhistorie wie frueher auf null setzen. */
+ * dieser Groesse -> Phasenhistorie wie frueher auf null setzen.
+ * Zero-Phase-Analyse (±L/2 mod Ncur) + starre Peak-Phasenverriegelung. */
 static void psync_run_frame(PL_Psync* p, PL_PsyncChan* q, PL_PsyncPipe* pp,
                             int L, int hop, int Ncur, void* fft)
 {
     const int half = Ncur / 2;
+    const int halfL = L / 2;
     const long long frameStart = q->nIn - Ncur; /* absoluter Index des aeltesten Samples */
     const double omegaStep = 2.0 * PL_PSYNC_PI / (double)Ncur;
-    const double hopD = (double)hop;
+    const int fresh = (pp->Nfft != Ncur);
+    /* Exakter Mittelpunkt-Abstand zweier Frames (auch bei dynamischem L). */
+    const int hopCenter = fresh ? hop : (hop + (halfL - pp->lastHalfL));
+    const double hopCenterD = (double)hopCenter;
     int i, k, rp, pos;
-    int fresh = (pp->Nfft != Ncur);
+
+    /* Defensive Geometrie-Pruefung (begrenzt auch die Puffergroessen fuer
+     * die statische Analyse): Ncur ist eine vorallokierte Zweierpotenz
+     * 64..2^21 und muss das Fenster L fassen. */
+    if (Ncur < 2 || Ncur > p->Nfft || Ncur > (1 << 21) || L < 1 || L > Ncur) return;
+
+    pp->lastHalfL = halfL;
 
     if (fresh) {
-        /* Bewaehrte Initialisierung: Phasenhistorie beim (Neu-)Start dieser
-         * Groesse auf null. Das erhaelt das eingeschwungene Spektrum exakt;
-         * der Knacks wird nicht hier, sondern durch die parallele Ueberblendung
-         * im Ausgang beseitigt. */
+        /* Phasenhistorie beim (Neu-)Start dieser Groesse auf null; der Knacks
+         * wird durch die parallele Ueberblendung im Ausgang beseitigt. */
         memset(pp->lastPhase, 0, (size_t)(half + 1) * sizeof(float));
         memset(pp->sumPhase, 0, (size_t)(half + 1) * sizeof(double));
         pp->Nfft = Ncur;
     }
 
-    /* Analysefenster (Hann der Laenge L, Rekurrenz ohne cos() im Loop). */
+    /* Analysefenster (Hann der Laenge L) zirkulaer um -L/2 verschieben:
+     * Fenstermitte (Peak) liegt auf Index 0 -> Nullphasen-Spektrum. */
     {
         const double dth = 2.0 * PL_PSYNC_PI / (double)L;
         const double k2 = 2.0 * cos(dth);
@@ -684,79 +728,180 @@ static void psync_run_frame(PL_Psync* p, PL_PsyncChan* q, PL_PsyncPipe* pp,
         if (rp < 0)
             rp += p->ringSize;
 
+        memset(p->td, 0, (size_t)Ncur * sizeof(float));
         for (i = 0; i < L; ++i) {
             const float w = (float)(0.5 - 0.5 * c0);
             const double c2 = k2 * c1 - c0;
+            int zIdx;
+
             c0 = c1;
             c1 = c2;
             p->win[i] = w;
-            p->td[i] = q->inRing[rp] * w;
+            zIdx = i - halfL;
+            if (zIdx < 0) zIdx += Ncur;
+            p->td[zIdx] = q->inRing[rp] * w;
             if (++rp >= p->ringSize)
                 rp = 0;
         }
-        if (L < Ncur)
-            memset(p->td + L, 0, (size_t)(Ncur - L) * sizeof(float));
     }
 
     pl_rfft_forward(fft, p->td, p->fd);
 
-    memset(p->syn, 0, (size_t)(half + 1) * sizeof(float_complex));
-
+    /* Betraege und Nullphasen extrahieren. */
     for (k = 0; k <= half; ++k) {
         const float re = crealf(p->fd[k]);
         const float im = cimagf(p->fd[k]);
-        const float mag = sqrtf(re * re + im * im);
-        const float phase = atan2f(im, re);
+        p->mag[k] = sqrtf(re * re + im * im);
+        p->anaPhase[k] = atan2f(im, re);
+    }
 
-        if (k == 0 || k == half) {
-            pp->lastPhase[k] = phase;
-            continue;
+    /* Lokale Betragsmaxima (k = 1..half-1) suchen. Schwelle relativ zum
+     * Maximum (-80 dB): der float-FFT-Rauschboden liegt relativ bei ~1e-6.
+     * Eine feste 1e-12-Schwelle wuerde Rauschbins als Peaks erkennen; starke
+     * DC-nahe Baender (z. B. B0) wuerden dann dem entferntesten Rauschpeak
+     * zugeordnet und in hohe Ausgangsbins abgebildet. */
+    {
+        float maxMag = 0.0f;
+        float thr;
+        for (k = 1; k < half; ++k) {
+            if (p->mag[k] > maxMag) maxMag = p->mag[k];
         }
+        thr = maxMag * 1.0e-4f;
+        memset(p->isPeak, 0, (size_t)half + 1u);
+        for (k = 1; k < half; ++k) {
+            if (p->mag[k] >= p->mag[k - 1] && p->mag[k] >= p->mag[k + 1] && p->mag[k] > thr)
+                p->isPeak[k] = 1u;
+        }
+    }
 
-        {
-            const double omega = omegaStep * (double)k;
-            const double dphi = psync_wrap_pi((double)phase - (double)pp->lastPhase[k]
-                                              - omega * hopD);
-            double synPhase, ppos;
-            pp->lastPhase[k] = phase;
-            synPhase = psync_wrap_pi(pp->sumPhase[k]
-                                     + p->factorCur * (omega * hopD + dphi));
-            pp->sumPhase[k] = synPhase;
-
-            if (mag <= 1.0e-12f)
-                continue;
-
-            ppos = (double)k * p->factorCur;
-            {
-                int i0 = (int)floor(ppos);
-                const float fr = (float)(ppos - (double)i0);
-                int i1;
-                float cs, sn, mag0;
-
-                if (i0 > half)
-                    continue;
-                if (i0 < 0)
-                    i0 = 0;
-                i1 = (i0 < half) ? (i0 + 1) : i0;
-
-                cs = cosf((float)synPhase);
-                sn = sinf((float)synPhase);
-                mag0 = mag * (1.0f - fr);
-                p->syn[i0] += cmplxf(mag0 * cs, mag0 * sn);
-                if (i1 != i0 && fr > 0.0f) {
-                    const float mag1 = mag * fr;
-                    p->syn[i1] += cmplxf(mag1 * cs, mag1 * sn);
-                }
+    /* Jeden Bin dem naechsten Peak zuordnen (zwei lineare Durchlaeufe). */
+    {
+        int lastP = -1;
+        int nextP = -1;
+        for (k = 1; k < half; ++k) {
+            if (p->isPeak[k]) lastP = k;
+            p->nearPeak[k] = lastP;
+        }
+        for (k = half - 1; k >= 1; --k) {
+            if (p->isPeak[k]) nextP = k;
+            if (nextP >= 0) {
+                const int cur = p->nearPeak[k];
+                if (cur < 0 || (nextP - k) < (k - cur)) p->nearPeak[k] = nextP;
             }
         }
     }
 
+    /* 1. Phasenabweichung und echte (fraktionale) Bin-Position je Bin.
+     *    peakShift dient hier voruebergehend als trueBin-Speicher. In der
+     *    ersten Frame einer Groesse (fresh) ist die Phasenhistorie genullt;
+     *    dann keine Frequenzschaetzung, sondern trueBin = k. */
+    {
+        const double phaseStep = omegaStep * hopCenterD;
+        for (k = 1; k < half; ++k) {
+            const double omega = omegaStep * (double)k;
+            const double dphi = psync_wrap_pi((double)p->anaPhase[k] - (double)pp->lastPhase[k] -
+                                              omega * hopCenterD);
+            double frac = 0.0;
+            if (!fresh && fabs(phaseStep) > 1.0e-12) frac = dphi / phaseStep;
+            p->peakShift[k] = (float)((double)k + frac);
+        }
+    }
+
+    /* 2. Starre Peak-Phasenverriegelung (Laroche & Dolson): Je Peak-Region
+     *    eine gemeinsame Phasen-Referenz (Offset = sumPhase - anaPhase) und
+     *    eine gemeinsame, mag²-gewichtete Zielfrequenz. Der Offset wird um
+     *    (Faktor - 1) * echte Phasenweite fortgeschrieben; die Hauptkeule
+     *    wird starr auf Faktor * trueBin verschoben. So bleibt die Region
+     *    phasenkohaerent, auch wenn der lokale Maximalbin zwischen zwei
+     *    Frames wechselt (Halbperioden-Hops). Bei Faktor 1 ist der Offset 0
+     *    (bit-exakte Rekonstruktion bleibt erhalten). */
+    {
+        const double phaseStep = omegaStep * hopCenterD;
+        for (k = 1; k < half; ++k) {
+            int lo, hi, kk;
+            double wsum = 0.0, wtrue = 0.0, avgTrue, offPrev, offNew;
+
+            if (!p->isPeak[k]) continue;
+            lo = k;
+            while (lo > 1 && p->nearPeak[lo - 1] == k)
+                --lo;
+            hi = k;
+            while (hi < half - 1 && p->nearPeak[hi + 1] == k)
+                ++hi;
+            for (kk = lo; kk <= hi; ++kk) {
+                const double w = (double)p->mag[kk] * (double)p->mag[kk];
+                wsum += w;
+                wtrue += w * (double)p->peakShift[kk];
+            }
+            avgTrue = (wsum > 0.0) ? (wtrue / wsum) : (double)k;
+            offPrev = psync_wrap_pi(pp->sumPhase[k] - (double)pp->lastPhase[k]);
+            offNew = psync_wrap_pi(offPrev + (p->factorCur - 1.0) * phaseStep * avgTrue);
+            for (kk = lo; kk <= hi; ++kk) {
+                pp->sumPhase[kk] = psync_wrap_pi((double)p->anaPhase[kk] + offNew);
+            }
+            p->peakShift[k] = (float)((p->factorCur - 1.0) * avgTrue);
+        }
+    }
+
+    /* 3. Bins ohne Peak-Region: klassische Phasenfortschreibung (nur wenn
+     *    ueberhaupt kein Peak gefunden wurde, nearPeak == -1). In der ersten
+     *    Frame (fresh) ist die Phasenhistorie genullt; dann startet die
+     *    Referenz direkt auf der Analysephase (kein Offset). */
+    {
+        const double phaseStep = omegaStep * hopCenterD;
+        for (k = 1; k < half; ++k) {
+            if (p->nearPeak[k] >= 1 && p->nearPeak[k] < half) continue;
+            if (fresh)
+                pp->sumPhase[k] = psync_wrap_pi((double)p->anaPhase[k]);
+            else
+                pp->sumPhase[k] = psync_wrap_pi(pp->sumPhase[k] +
+                                                p->factorCur * phaseStep * (double)p->peakShift[k]);
+        }
+    }
+
+    /* 4. Analyse-Phasenhistorie fortschreiben (erst nach offPrev). */
+    pp->lastPhase[0] = p->anaPhase[0];
+    pp->lastPhase[half] = p->anaPhase[half];
+    for (k = 1; k < half; ++k)
+        pp->lastPhase[k] = p->anaPhase[k];
+
+    /* Synthese: starre Peak-Phasenverriegelung (Laroche & Dolson). */
+    memset(p->syn, 0, ((size_t)half + 1u) * sizeof(float_complex));
+    for (k = 1; k < half; ++k) {
+        const float mag = p->mag[k];
+        int pk;
+        double synPhase, ppos;
+        int i0, i1;
+        float fr, cs, sn, mag0;
+
+        if (mag <= 1.0e-12f) continue;
+        pk = p->nearPeak[k];
+        if (pk >= 1 && pk < half)
+            ppos = (double)k + (double)p->peakShift[pk];
+        else
+            ppos = (double)k * p->factorCur;
+        i0 = (int)floor(ppos);
+        if (i0 < 1 || i0 >= half) continue;
+        fr = (float)(ppos - (double)i0);
+        i1 = (i0 < half - 1) ? (i0 + 1) : i0;
+
+        synPhase = pp->sumPhase[k];
+        cs = cosf((float)synPhase);
+        sn = sinf((float)synPhase);
+        mag0 = mag * (1.0f - fr);
+        p->syn[i0] += cmplxf(mag0 * cs, mag0 * sn);
+        if (i1 != i0 && fr > 0.0f) {
+            const float mag1 = mag * fr;
+            p->syn[i1] += cmplxf(mag1 * cs, mag1 * sn);
+        }
+    }
     p->syn[0]    = cmplxf(crealf(p->syn[0]), 0.0f);
     p->syn[half] = cmplxf(crealf(p->syn[half]), 0.0f);
 
     pl_rfft_backward(fft, p->syn, p->td);
 
-    /* Overlap-Add mit Synthesefenster + Normierung (nur 0..L-1, Rest ist 0).
+    /* Inverse Zero-Phase-Verschiebung (+L/2) im OLA: td[(i - L/2) mod Ncur]
+     * gehoert zu Fensterposition i (absoluter Index frameStart + i).
      * Negative Indizes (vor t=0) werden uebersprungen, damit sie nicht nach
      * einem Ring-Umlauf bei oi ~ 4000..6000 mit dem Nutzsignal kollidieren. */
     {
@@ -767,7 +912,9 @@ static void psync_run_frame(PL_Psync* p, PL_PsyncChan* q, PL_PsyncPipe* pp,
                 pos += p->ringSize;
             for (i = iStart; i < L; ++i) {
                 const float w = p->win[i];
-                pp->acc[pos]  += p->td[i] * w;
+                int zIdx = i - halfL;
+                if (zIdx < 0) zIdx += Ncur;
+                pp->acc[pos] += p->td[zIdx] * w;
                 pp->norm[pos] += w * w;
                 if (++pos >= p->ringSize)
                     pos = 0;

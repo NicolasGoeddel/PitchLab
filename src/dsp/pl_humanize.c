@@ -293,7 +293,7 @@ static float hum_timing_target_samp(const PL_Humanize* h,
                                     float timingMs)
 {
     float samp = timingMs * v->timingFrac * (float)h->sampleRate * 0.001f;
-    const float cap = (v->delayCap > 3) ? (float)(v->delayCap - 3) : 0.0f;
+    const float cap = (v->delayCap > 4) ? (float)(v->delayCap - 4) : 0.0f;
     return hum_clampf(samp, 0.0f, cap);
 }
 
@@ -1044,29 +1044,60 @@ float pl_humanize_char_base_tilt_norm(int slot)
     return 0.75f * kCharTiltBase16[s];
 }
 
-/* Linear interpolierter Read bei ganzzahligem Delay `d` (Samples). */
+/* 4-Punkt-Catmull-Rom-Hermite-Read bei Delay `d` (Samples).
+ * Bei ganzzahligem Delay (inkl. d == 0) bit-exakter Direktzugriff;
+ * fuer 0 < d < 1 kausaler 2-Punkt-Fallback (kein Griff ueber writePos hinaus). */
 static float hum_read_delay(const PL_HumanizeVoice* v, float d)
 {
     int di;
     float frac;
+    int cap;
     int idx0, idx1;
 
     if (v->delayBuf == NULL || v->delayCap <= 1)
         return 0.0f;
+    cap = v->delayCap;
     if (!isfinite(d) || d < 0.0f)
         d = 0.0f;
-    if (d > (float)(v->delayCap - 2))
-        d = (float)(v->delayCap - 2);
+    if (cap > 4 && d > (float)(cap - 4))
+        d = (float)(cap - 4);
+    else if (d > (float)(cap - 2))
+        d = (float)(cap - 2);
 
     di = (int)d;
     frac = d - (float)di;
+
     idx0 = v->writePos - di;
-    while (idx0 < 0)
-        idx0 += v->delayCap;
+    if (idx0 < 0) idx0 += cap;
+
+    if (frac <= 1.0e-7f) return v->delayBuf[idx0];
+
     idx1 = idx0 - 1;
-    if (idx1 < 0)
-        idx1 += v->delayCap;
-    return v->delayBuf[idx0] * (1.0f - frac) + v->delayBuf[idx1] * frac;
+    if (idx1 < 0) idx1 += cap;
+
+    /* Kausaler Schutz fuer d < 1 (idxM1 laege bei writePos + 1) oder
+     * sehr kleine Puffer: 2-Punkt linear. */
+    if (di < 1 || cap < 5) return v->delayBuf[idx0] * (1.0f - frac) + v->delayBuf[idx1] * frac;
+
+    {
+        int idxM1 = idx0 + 1;
+        int idx2 = idx1 - 1;
+        float ym1, y0, y1, y2;
+        float a0, a1, a2;
+
+        if (idxM1 >= cap) idxM1 -= cap;
+        if (idx2 < 0) idx2 += cap;
+
+        ym1 = v->delayBuf[idxM1];
+        y0 = v->delayBuf[idx0];
+        y1 = v->delayBuf[idx1];
+        y2 = v->delayBuf[idx2];
+
+        a0 = -0.5f * ym1 + 1.5f * y0 - 1.5f * y1 + 0.5f * y2;
+        a1 = ym1 - 2.5f * y0 + 2.0f * y1 - 0.5f * y2;
+        a2 = -0.5f * ym1 + 0.5f * y1;
+        return ((a0 * frac + a1) * frac + a2) * frac + y0;
+    }
 }
 
 float pl_humanize_process_sample(PL_Humanize* h, int voice, float raw)
@@ -1106,9 +1137,8 @@ float pl_humanize_process_sample(PL_Humanize* h, int voice, float raw)
 
     /* Sobald genug zusammenhaengende Live-Historie vorhanden ist, startet
      * der 25-ms-Crossfade vom aktuellen (0) auf das gewuenschte Delay. */
-    if (v->tapFade >= 1.0f
-        && fabsf(v->pendingTargetSamp - v->tapCurSamp) > 0.5f
-        && v->delayFill >= (int)ceilf(v->pendingTargetSamp) + 2) {
+    if (v->tapFade >= 1.0f && fabsf(v->pendingTargetSamp - v->tapCurSamp) > 0.5f &&
+        v->delayFill >= (int)ceilf(v->pendingTargetSamp) + 3) {
         v->tapOldSamp = v->tapCurSamp;
         v->tapCurSamp = v->pendingTargetSamp;
         v->tapFade    = 0.0f;

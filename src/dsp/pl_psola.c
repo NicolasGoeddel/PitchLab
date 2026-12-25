@@ -263,6 +263,7 @@ void pl_psola_voice_destroy(PL_PsolaVoice** v)
 static void psola_update_aa_filter(PL_PsolaVoice* v, double effFactor)
 {
     static const double qStages[2] = { 0.541196100146197, 1.3065629648763766 };
+    const double kFc = 0.42;
     double fc, w0, cs, sn;
     int s;
 
@@ -270,11 +271,17 @@ static void psola_update_aa_filter(PL_PsolaVoice* v, double effFactor)
         return;
     if (effFactor < 1.0)
         effFactor = 1.0;
-    fc = 0.42 * v->sampleRate / effFactor;
+    if (effFactor <= 1.02) {
+        fc = 0.46 * v->sampleRate;
+    } else if (effFactor < 1.12) {
+        const double tFc = (effFactor - 1.02) / 0.10;
+        fc = (1.0 - tFc) * (0.46 * v->sampleRate) + tFc * (kFc * v->sampleRate / effFactor);
+    } else {
+        fc = kFc * v->sampleRate / effFactor;
+    }
     if (fc < 200.0)
         fc = 200.0;
-    if (fc > 0.45 * v->sampleRate)
-        fc = 0.45 * v->sampleRate;
+    if (fc > 0.46 * v->sampleRate) fc = 0.46 * v->sampleRate;
 
     w0 = 2.0 * PL_PSOLA_PI * fc / v->sampleRate;
     cs = cos(w0);
@@ -624,35 +631,37 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
         {
             const double aaEffFactor = (v->factorCur > 1.02)
                                        ? v->factorCur : 1.0;
-            if (v->aaLastFactor <= 0.0
-                || fabs(aaEffFactor - v->aaLastFactor) > 0.01)
+            if (v->aaLastFactor <= 0.0 || fabs(aaEffFactor - v->aaLastFactor) > 0.005)
                 psola_update_aa_filter(v, aaEffFactor);
         }
     }
 
-    /* 2. Eingang einschreiben (gesaeubert) + parallelen AA-Ring fuellen. */
-    for (i = 0; i < nSamples; ++i) {
-        const int wIdx = psola_ring_index(v->writeAbs + i, v->inRingLen);
-        for (ch = 0; ch < v->nChannels; ++ch) {
-            const float* src = (in != NULL)
-                ? ((ch < nChannels && in[ch] != NULL) ? in[ch] : in[0])
-                : NULL;
-            const float raw = (src != NULL) ? src[i] : 0.0f;
-            const float clean = psola_sanitize(raw);
-            double yf = (double)clean;
-            int st;
-            v->inRing[ch][wIdx] = clean;
-            for (st = 0; st < 2; ++st) {
-                const double xs = yf;
-                const double ys = v->aaB0[st] * xs + v->aaZ1[ch][st];
-                v->aaZ1[ch][st] = v->aaB1[st] * xs - v->aaA1[st] * ys
-                                + v->aaZ2[ch][st];
-                v->aaZ2[ch][st] = v->aaB2[st] * xs - v->aaA2[st] * ys;
-                if (fabs(v->aaZ1[ch][st]) < 1e-20) v->aaZ1[ch][st] = 0.0;
-                if (fabs(v->aaZ2[ch][st]) < 1e-20) v->aaZ2[ch][st] = 0.0;
-                yf = ys;
+    /* 2. Eingang einschreiben (gesaeubert) + seriell gemischten AA-Ring fuellen. */
+    {
+        const double aaMix = (v->factorCur <= 1.02)
+                                 ? 0.0
+                                 : ((v->factorCur >= 1.08) ? 1.0 : (v->factorCur - 1.02) / 0.06);
+        for (i = 0; i < nSamples; ++i) {
+            const int wIdx = psola_ring_index(v->writeAbs + i, v->inRingLen);
+            for (ch = 0; ch < v->nChannels; ++ch) {
+                const float* src =
+                    (in != NULL) ? ((ch < nChannels && in[ch] != NULL) ? in[ch] : in[0]) : NULL;
+                const float raw = (src != NULL) ? src[i] : 0.0f;
+                const float clean = psola_sanitize(raw);
+                double yf = (double)clean;
+                int st;
+                v->inRing[ch][wIdx] = clean;
+                for (st = 0; st < 2; ++st) {
+                    const double xs = yf;
+                    const double ys = v->aaB0[st] * xs + v->aaZ1[ch][st];
+                    v->aaZ1[ch][st] = v->aaB1[st] * xs - v->aaA1[st] * ys + v->aaZ2[ch][st];
+                    v->aaZ2[ch][st] = v->aaB2[st] * xs - v->aaA2[st] * ys;
+                    if (fabs(v->aaZ1[ch][st]) < 1e-20) v->aaZ1[ch][st] = 0.0;
+                    if (fabs(v->aaZ2[ch][st]) < 1e-20) v->aaZ2[ch][st] = 0.0;
+                    yf = (aaMix > 0.0) ? ((1.0 - aaMix) * xs + aaMix * ys) : xs;
+                }
+                v->aaRing[ch][wIdx] = (aaMix > 0.0) ? (isfinite(yf) ? (float)yf : 0.0f) : clean;
             }
-            v->aaRing[ch][wIdx] = isfinite(yf) ? (float)yf : 0.0f;
         }
     }
     v->writeAbs += nSamples;
@@ -741,19 +750,7 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
 
             for (ch = 0; ch < v->nChannels; ++ch) {
                 const double a = aPos + vv * p;
-                const double aaMix = (f <= 1.02) ? 0.0
-                                   : ((f >= 1.08) ? 1.0 : (f - 1.02) / 0.06);
-                float s;
-                if (aaMix <= 0.0) {
-                    s = psola_read_in(v, ch, v->inRing[ch], a);
-                } else if (aaMix >= 1.0) {
-                    s = psola_read_in(v, ch, v->aaRing[ch], a);
-                } else {
-                    const float sIn = psola_read_in(v, ch, v->inRing[ch], a);
-                    const float sAa = psola_read_in(v, ch, v->aaRing[ch], a);
-                    s = (float)((1.0 - aaMix) * (double)sIn
-                                + aaMix * (double)sAa);
-                }
+                const float s = psola_read_in(v, ch, v->aaRing[ch], a);
                 v->outAcc[ch][rIdx] += (float)(w * (double)s);
             }
             v->wsum[rIdx] += (float)w;
