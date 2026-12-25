@@ -44,7 +44,7 @@ using namespace pldpf::ui_detail;
 PitchLabDpfUI::PitchLabDpfUI()
     : UI(DISTRHO_UI_DEFAULT_WIDTH, DISTRHO_UI_DEFAULT_HEIGHT)
 {
-    setGeometryConstraints(760, 640, false, false);
+    setGeometryConstraints(760, 640, false);
 
     IMGUI_CHECKVERSION();
     context = ImGui::CreateContext();
