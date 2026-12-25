@@ -32,7 +32,7 @@ DOCS = os.path.join(ROOT, "docs", "PARAMETERS.md")
 # Die DPF-UI ist seit WP-106 in fokussierte Renderdateien geteilt. Nur diese
 # sechs Dateien enthalten aktive Control-Bindungen; Help- und Preset-Dateien
 # werden bewusst nicht gescannt.
-DPF_UI_DIR = os.path.join(ROOT, "hosts", "dpf")
+DPF_UI_DIR = os.path.join(ROOT, "hosts", "dpf", "ui_lab")
 DPF_UI_FILES = [
    os.path.join(DPF_UI_DIR, "PitchLabDpfUIControls.cpp"),
    os.path.join(DPF_UI_DIR, "PitchLabDpfUIChrome.cpp"),

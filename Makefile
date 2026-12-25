@@ -18,6 +18,8 @@
 #   make NN=0
 #   make install NN=0
 #   make test NN=0
+# UI=lab (Default) waehlt das DPF-UI-Frontend unter hosts/dpf/ui_<UI>/:
+#   make UI=minimal
 
 SHELL := /bin/sh
 .DEFAULT_GOAL := build
@@ -32,6 +34,7 @@ BUILD_TYPE     ?= Release
 #   NN=1: Modell eingebaut (PL_ENABLE_FORMANT_NN=ON).
 #   NN=0: Bestand ohne Modell.
 NN             ?= 1
+UI             ?= lab
 DPF_BUILD_DIR  ?= build-dpf
 DPF_TEST_DIR   ?= build-dpf-test
 CORE_TEST_DIR  ?= build-core
@@ -64,10 +67,10 @@ all: build
 
 build: DIR := $(DPF_BUILD_DIR)
 build: _check_dpf_submodules _check_build_dir
-	@echo ">> DPF Release-Build (BUILD_TYPE=$(BUILD_TYPE), NN=$(NN), DIR=$(DPF_BUILD_DIR))"
+	@echo ">> DPF Release-Build (BUILD_TYPE=$(BUILD_TYPE), NN=$(NN), UI=$(UI), DIR=$(DPF_BUILD_DIR))"
 	$(CMAKE) -S "$(CURDIR)" -B "$(DPF_BUILD_DIR)" \
 		-DCMAKE_BUILD_TYPE="$(BUILD_TYPE)" \
-		-DPL_WITH_DPF=ON -DPL_ENABLE_FORMANT_NN=$(NN) \
+		-DPL_WITH_DPF=ON -DPL_ENABLE_FORMANT_NN=$(NN) -DPL_DPF_UI=$(UI) \
 		-DDPF_PATH="$(DPF_PATH)" -DIMGUI_PATH="$(IMGUI_PATH)"
 	$(CMAKE) --build "$(DPF_BUILD_DIR)" --parallel
 	@$(MAKE) --no-print-directory _check_artefacts
@@ -81,10 +84,10 @@ debug:
 # Test-Build (Core + DPF) und ctest-Lauf ueber alle Tests ohne Referenzquellen.
 test: DIR := $(CORE_TEST_DIR)
 test: _check_dpf_submodules _check_build_dir
-	@echo ">> DPF Test-Build + ctest -L core (DIR=$(CORE_TEST_DIR), NN=$(NN))"
+	@echo ">> DPF Test-Build + ctest -L core (DIR=$(CORE_TEST_DIR), NN=$(NN), UI=$(UI))"
 	$(CMAKE) -S "$(CURDIR)" -B "$(CORE_TEST_DIR)" \
 		-DCMAKE_BUILD_TYPE="$(BUILD_TYPE)" \
-		-DPL_WITH_DPF=ON -DPL_ENABLE_FORMANT_NN=$(NN) \
+		-DPL_WITH_DPF=ON -DPL_ENABLE_FORMANT_NN=$(NN) -DPL_DPF_UI=$(UI) \
 		-DPL_BUILD_TESTS=ON \
 		-DDPF_PATH="$(DPF_PATH)" -DIMGUI_PATH="$(IMGUI_PATH)"
 	$(CMAKE) --build "$(CORE_TEST_DIR)" --parallel
@@ -209,6 +212,7 @@ help:
 	@echo "PitchLab Makefile - DPF-first (C11-Kern + DPF, ohne Fremd-Framework):"
 	@echo "  make / make build   DPF Release-Build (CLAP, LV2, VST3, Standalone) -> $(DPF_BUILD_DIR)/"
 	@echo "  make NN=0           wie build, aber ohne neuronales Formant-Mapping"
+	@echo "  make UI=minimal     wie build, mit alternativem Frontend hosts/dpf/ui_<UI>/"
 	@echo "  make debug          Debug-Build -> build-dpf-debug/"
 	@echo "  make test           Core- + DPF-Tests bauen, ctest -L core"
 	@echo "  make test-dpf       dpf_adapter, dpf_presets, dpf_viz unter ASan/UBSan"
@@ -222,6 +226,7 @@ help:
 	@echo ""
 	@echo "Variablen (Override, z. B. 'make NN=0 DPF_BUILD_DIR=build-dpf-nonn'):"
 	@echo "  NN            = $(NN)   (1 = neuronales Formant-Mapping aktiv, 0 = aus)"
+	@echo "  UI            = $(UI)   (DPF UI frontend under hosts/dpf/ui_<UI>/)"
 	@echo "  BUILD_TYPE    = $(BUILD_TYPE)"
 	@echo "  DPF_BUILD_DIR = $(DPF_BUILD_DIR)"
 	@echo "  DPF_TEST_DIR  = $(DPF_TEST_DIR)"

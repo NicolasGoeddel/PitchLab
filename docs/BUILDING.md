@@ -22,6 +22,7 @@ The root [`Makefile`](../Makefile) wraps the common CMake workflows:
 ```sh
 make                 # Release build (CLAP, LV2, VST3, Standalone) -> build-dpf/
 make NN=0            # Release build without neural formant mapping
+make UI=minimal      # Release build with the starter frontend (hosts/dpf/ui_minimal/)
 make debug           # Debug build -> build-dpf-debug/
 make test            # Build with PL_BUILD_TESTS=ON and run ctest -L core (build-core/)
 make test NN=0       # Run core tests without neural formant mapping
@@ -34,7 +35,7 @@ make help            # Print available targets
 
 `make install` respects `HOME`/`PREFIX` and `DESTDIR` (e.g. `make install DESTDIR=$(mktemp -d)`).
 
-At configure time, CMake automatically writes `build*/generated/pl_buildinfo.h` (untracked) containing the version, short Git commit hash, UTC timestamp, and dirty flag.
+At configure time, CMake automatically writes `build*/generated/pl_buildinfo.h` (untracked) containing the version, short Git commit hash, and dirty flag (no timestamp, keeping incremental rebuilds fast).
 
 ## CMake Build Options
 
@@ -42,6 +43,7 @@ At configure time, CMake automatically writes `build*/generated/pl_buildinfo.h` 
 |---|---|---|
 | `PL_WITH_DPF` | `ON` | Builds the DPF host adapter under `hosts/dpf` (CLAP/LV2/VST3/Standalone + Dear ImGui). When `OFF`, only the pure C11 core (`pl_core`, `pl_dsp`, `pl_analysis`, `pl_midi`) and C tests build—no DPF, OpenGL, or ImGui required. |
 | `PL_DPF_FORMATS` | `clap;lv2;vst3;jack` | Feeds `dpf_add_plugin(TARGETS ...)`. `jack` builds the Standalone binary. |
+| `PL_DPF_UI` | `lab` | Selects the DPF UI frontend directory `hosts/dpf/ui_<name>/` (e.g. `lab`, `minimal`). |
 | `DPF_PATH` | `third_party/DPF` | Override path to the DPF submodule. |
 | `IMGUI_PATH` | `third_party/imgui` | Override path to the Dear ImGui submodule. |
 | `PL_ENABLE_FORMANT_NN` | `OFF` | Enables neural formant mapping in the LPC path (`make` and `make test` set this via `NN=1` by default). |

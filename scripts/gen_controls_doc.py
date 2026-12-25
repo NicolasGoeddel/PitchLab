@@ -5,9 +5,9 @@ Sources of truth:
   - Parameter metadata (ID, label, type, range, default, choices) from
     ``src/core/pl_params.c`` (reusing the parser in ``tests/ui_param_coverage.py``).
   - Tab names, tab summaries, and English parameter help text from
-    ``hosts/dpf/PitchLabDpfUIHelp.cpp``.
+    ``hosts/dpf/ui_lab/PitchLabDpfUIHelp.cpp``.
   - Section grouping from the Quick Bar (``drawQuickBar``) and the 8 deck
-    tabs (``drawDeck*``) in ``hosts/dpf/PitchLabDpfUI*.cpp``.
+    tabs (``drawDeck*``) in ``hosts/dpf/ui_lab/PitchLabDpfUI*.cpp``.
 
 Usage:
     python3 scripts/gen_controls_doc.py            # write docs/CONTROLS.md
@@ -28,7 +28,7 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, ".."))
 TESTS = os.path.join(ROOT, "tests")
-UI_DIR = os.path.join(ROOT, "hosts", "dpf")
+UI_DIR = os.path.join(ROOT, "hosts", "dpf", "ui_lab")
 
 PARAMS_C = os.path.join(ROOT, "src", "core", "pl_params.c")
 PARAMS_H = os.path.join(ROOT, "src", "core", "pl_params.h")
@@ -340,8 +340,8 @@ def generate_doc():
         "",
         "This guide walks through PitchLab's Quick Bar and all 8 deck tabs.",
         "Parameter metadata comes from `src/core/pl_params.c`, descriptions come",
-        "from `hosts/dpf/PitchLabDpfUIHelp.cpp`, and section grouping mirrors the",
-        "actual UI layout in `hosts/dpf/PitchLabDpfUI*.cpp`.",
+        "from `hosts/dpf/ui_lab/PitchLabDpfUIHelp.cpp`, and section grouping mirrors the",
+        "actual UI layout in `hosts/dpf/ui_lab/PitchLabDpfUI*.cpp`.",
         "",
         "For the header bar, 7-stage signal chain, and visualizers, see "
         "[INTERFACE.md](INTERFACE.md).",

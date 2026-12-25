@@ -4,8 +4,8 @@
 
 This guide walks through PitchLab's Quick Bar and all 8 deck tabs.
 Parameter metadata comes from `src/core/pl_params.c`, descriptions come
-from `hosts/dpf/PitchLabDpfUIHelp.cpp`, and section grouping mirrors the
-actual UI layout in `hosts/dpf/PitchLabDpfUI*.cpp`.
+from `hosts/dpf/ui_lab/PitchLabDpfUIHelp.cpp`, and section grouping mirrors the
+actual UI layout in `hosts/dpf/ui_lab/PitchLabDpfUI*.cpp`.
 
 For the header bar, 7-stage signal chain, and visualizers, see [INTERFACE.md](INTERFACE.md).
 For the full automatable contract table (ranges, steps, defaults, and

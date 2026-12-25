@@ -1288,11 +1288,11 @@ if(PL_WITH_DPF)
     find_package(OpenGL REQUIRED)
     add_executable(pl_dpf_viz_test
         dpf_viz_test.cpp
-        "${CMAKE_SOURCE_DIR}/hosts/dpf/DpfVizStage.cpp"
-        "${CMAKE_SOURCE_DIR}/hosts/dpf/DpfVizPitch.cpp"
-        "${CMAKE_SOURCE_DIR}/hosts/dpf/DpfVizSpectrum.cpp"
-        "${CMAKE_SOURCE_DIR}/hosts/dpf/DpfVizWaterfall.cpp"
-        "${CMAKE_SOURCE_DIR}/hosts/dpf/DpfVizXray.cpp"
+        "${CMAKE_SOURCE_DIR}/hosts/dpf/viz/DpfVizStage.cpp"
+        "${CMAKE_SOURCE_DIR}/hosts/dpf/viz/DpfVizPitch.cpp"
+        "${CMAKE_SOURCE_DIR}/hosts/dpf/viz/DpfVizSpectrum.cpp"
+        "${CMAKE_SOURCE_DIR}/hosts/dpf/viz/DpfVizWaterfall.cpp"
+        "${CMAKE_SOURCE_DIR}/hosts/dpf/viz/DpfVizXray.cpp"
         "${CMAKE_SOURCE_DIR}/hosts/dpf/DpfUiStyle.cpp"
     )
 
@@ -1314,6 +1314,7 @@ if(PL_WITH_DPF)
 
     target_include_directories(pl_dpf_viz_test PRIVATE
         "${CMAKE_SOURCE_DIR}/hosts/dpf"
+        "${CMAKE_SOURCE_DIR}/hosts/dpf/viz"
     )
 
     target_compile_options(pl_dpf_viz_test PRIVATE -Wall -Wextra)

@@ -57,6 +57,8 @@ set(PL_PLUGIN_NAME "PitchLab" CACHE STRING "Plugin- und Produktname")
 option(PL_WITH_DPF "DPF-Adapter bauen (CLAP/LV2/VST3/Standalone)" ON)
 set(PL_DPF_FORMATS "clap;lv2;vst3;jack" CACHE STRING
     "DPF-Plugin-Formate (dpf_add_plugin TARGETS)")
+set(PL_DPF_UI "lab" CACHE STRING
+    "DPF UI frontend directory suffix under hosts/dpf/ui_<name> (e.g. lab, minimal)")
 
 # PL_ENABLE_FORMANT_NN (WP-75): schaltet das neuronale Formant-Mapping im
 # LPC-Pfad ein. Die Gewichte liegen als generierter Header in

@@ -15,7 +15,7 @@ Built around a host-neutral, real-time-safe **pure C11** DSP core with a lightwe
 ## Features
 
 - **5 Pitch Engines:** Phase Vocoder, PSOLA, Pitch-Sync FFT, WSOLA, and Multi-Res FFT.
-- **7 Pitch Modes:** Free, Sidechain (`Input 2`), MIDI Mono, MIDI Poly, Scale, MIDI Chord, and Fixed Stack.
+- **7 Pitch Modes:** Free, Sidechain (dedicated Sidechain Aux-Bus across AU/CLAP/VST3/LV2), MIDI Mono, MIDI Poly, Scale, MIDI Chord, and Fixed Stack.
 - **Up to 16 Voices:** Polyphonic harmonizer and unison/choir voice pool with stereo pitch spread and gain management (`1/N`, `1/sqrt(N)`, `Auto AGC`).
 - **Formant Preservation:** Cepstrum-LPC, Classic LPC, and optional Neural Net formant mapping (with shift, depth, and optional lookahead).
 - **Voice Character & Humanizer:** Per-voice micro-timing, organic drift, onset scoop, breath/air, chest grit, and vocal fry controls.
