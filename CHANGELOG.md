@@ -8,6 +8,29 @@ and PitchLab uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-26
+
+Multi-voice MIDI, MPE, and native 16-voice CLAP Note Expression output (`WP-87a`), paired with a comprehensive DSP audio-quality, high-sample-rate, and large-buffer overhaul across all five pitch engines.
+
+### Added
+- **Multi-Voice MIDI-Out & MPE-Out:** Drive external polyphonic synths with all active harmony and choir voices via the new `MIDI Out Mode` (`Pitch Detect`, `Voices (MIDI)` for 16 voices on Channel 1, and `Voices (MPE)` for 15 voices with per-note pitch bend and channel pressure) and `MPE Bend` parameters (103 → 105 parameters, fully backwards-compatible).
+- **Native 16-Voice CLAP Note Expression Output:** In CLAP hosts supporting native note expressions (such as Bitwig Studio), `Voices (MPE)` automatically upgrades to full 16-voice per-note tuning, pressure, and brightness output with zero 15-voice channel clipping, while VST3, LV2, AU, and Standalone continue using MIDI/MPE seamlessly.
+- **Multi-Frontend Build Switch (`PL_DPF_UI`):** Added `-DPL_DPF_UI=lab|minimal` (`make UI=lab|minimal`) with a clean minimal starter frontend alongside a modularized pure-C11 DSP core for easier maintenance and custom UI builds.
+
+### Changed
+- **Faster, More Expressive Audio-to-MIDI Output:** Detector-compensated MIDI delay removes double-counting of pitch-detector latency (cutting live bass-to-synth latency roughly in half), paired with unified MPE legato across all pitch modes, continuous per-voice Channel Pressure envelopes, and a faster 3 ms attack / 30 ms release dynamics follower.
+- **Smoother Humanizer Highs:** Upgraded per-voice micro-timing delay interpolation to 4-point Catmull-Rom Hermite, preserving crisp high-frequency detail on humanized choir voices.
+- **Extended Sidechain Pitch Range & Cleaner Glide:** Raised the Sidechain guide-track detector ceiling from 1200 Hz to 4000 Hz and applied `Glide` solely to the guide pitch so vocalist pitch changes track without lag or vibrato amplification.
+- **Stereo-Linked Output Peak Limiter:** Linked left/right peak limiting with a 5 ms peak hold prevents stereo image drift on asymmetric mixes and dramatically lowers low-frequency limiter distortion on hot signals.
+- **Updated DPF Submodule:** Updated `third_party/DPF` to `0d330004`.
+
+### Fixed
+- **PSOLA Pitch-Drift Bubbling & Deep-Bass Dropouts:** Fixed phase misalignment and deadzone ratcheting during subtle pitch modulation (`Pitch Drift`) and sub-97 Hz bass notes so sustained tones stay solid without level dips.
+- **Pitch-Sync FFT Harmonic Cancellations:** Added zero-phase window centering and peak phase-locking to eliminate severe harmonic notches and hollow timbre on voiced vowels.
+- **PSOLA & WSOLA Anti-Aliasing Notch and Up-Pitch Flam:** Replaced parallel dry/LPF blending in the `+34..+133 ct` upward-shift transition with a smooth cutoff sweep (eliminating a −17 to −30 dB high-frequency notch) and fixed WSOLA upward-shift delay compensation (removing a ~9 ms consonant flam at `+12 st`).
+- **Mono Dry/Wet High-Frequency Comb Filtering:** Bypassed the Voice-0 choir decorrelation filter in strict single-voice modes (`Free`, `Sidechain`, `MIDI Mono` without Unison) so 50 % Dry/Wet mixes stay phase-coherent up to 20 kHz.
+- **Large Host Buffers (`512–2048` Samples) & `96/192 kHz` Sessions:** Switched pitch analysis to per-hop processing (fixing missed MIDI onsets and stuck notes at large buffer sizes), added sub-block MIDI pitch-bend smoothing, dynamically sized Beatbox/Transient Bypass delay rings for 0-sample alignment at 96/192 kHz, and automatically scaled STFT FFT sizes at high sample rates.
+
 ## [1.0.2] - 2026-12-24
 
 Seamless repeated-note handling in `MIDI Poly` and a DAW/Bitwig usability bundle covering native sidechain routing, automatic offline-bounce protection, and live window resizing on Linux/X11.

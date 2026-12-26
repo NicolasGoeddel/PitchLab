@@ -21,7 +21,7 @@ Built around a host-neutral, real-time-safe **pure C11** DSP core with a lightwe
 - **Voice Character & Humanizer:** Per-voice micro-timing, organic drift, onset scoop, breath/air, chest grit, and vocal fry controls.
 - **Beatbox Bypass:** Automatically routes percussive/beatbox transients around the pitch engine to preserve punch.
 - **Audio Freeze:** Hold-to-sample live capture loop with seamless crossfaded looping and MIDI note ADSR playback.
-- **Audio-to-MIDI Out:** Latency-compensated pitch tracking outputting MIDI notes, velocity, and 14-bit pitch bend.
+- **Audio-to-MIDI, MPE & CLAP Note Expression Out:** Latency-compensated pitch tracking outputting mono MIDI, multi-voice polyphonic MIDI (16 voices), MPE (15 voices), or native 16-voice CLAP Note Expressions (tuning, pressure, brightness).
 - **Real-Time Visualizers:** Live pitch contour, spectrum, waterfall, X-ray, and voice-stage views.
 - **Host-Neutral RT-Safe Core:** Pure C11 engine (`src/core`, `src/dsp`, `src/analysis`, `src/midi`) with zero audio-thread allocations, locks, or host dependencies.
 
