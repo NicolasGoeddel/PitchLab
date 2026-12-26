@@ -8,6 +8,22 @@
 
 ---
 
+## Carbon-Audit Paket 2 — Mix-Kohärenz, Sidechain-Tracking & Stereo-Peak-Limiter (2026-12-26) ✅️
+
+Umgesetzt gemäß `plans/PLAN_CARBON_2_MIX_SIDECHAIN_LIMITER.md` auf `feat/carbon2-mix-sidechain-limiter` (`4e82bbc`; per Fast-Forward nach `main` gemergt, Branch geschlossen). **0 Parameter- oder Latenzänderungen** (`103` Host-Parameter, `hosts/dpf/`, `docs/` und `tests/baseline/params_golden.txt` unberührt).
+
+**Umfang (`C1–C5`):**
+- **C1 (`T2-2`, `src/dsp/pl_voice_pool_internal.h`, `src/dsp/pl_voice_pool.c`, `src/dsp/pl_voice_pool_tick.c`):** Voice-0-Dekorrelations-Allpass (`a = 0.22`) in strikten Mono-Modi (`voiceCeiling == 1`: `Free`, `Sidechain`, `MIDI Mono` ohne Unison) über `v0ApBlend`/`v0ApStep`/`v0ApInit` umgangen (Kaltstart-/Idle-Snap, `10 ms` klickfreie Blende bei Live-Unison-Wechsel mit warmem Allpass-Zustand). `Free` `0 st` 50 % Dry/Wet über Vocoder/PSOLA/WSOLA (`128/256` Block): **`max|comb| = 0,001 dB`** @ `8..20 kHz` (vorher bis `−8,26 dB`); `MIDI Mono` Live-Unison-Toggle `maxDelta/rms = 0,0466`; `MIDI Poly` bleibt 100 % bit-identisch.
+- **C2 (`T2-4`, `src/analysis/pl_reference_track.{h,c}`, `src/core/pl_instance_process.c`):** `PL_REF_F_MAX_HZ` von `1200 Hz` auf **`4000 Hz`** angehoben; `pl_reference_track_set_glide_ms()` glättet in `PL_SRC_REFERENCE` ausschließlich `log2(f0_ref)` (ohne `10-ms`-Mindestglättung bei `0 ms`), während `1/f0_main` ohne Glide-Lag direkt kompensiert wird (Engine-Glide in `chunk_mode_sidechain()` auf `0 ms`, saubere Wiederherstellung beim Moduswechsel über `extGlideMode`). WSOLA-Vibrato `5,5 Hz ±50 ct`: auf **`16,46 / 14,30 ct`** gedämpft statt `+1,1 dB` verstärkt; PSOLA-Sänger-Step `+5 st`: **`73,3 / 70,6 ms`** statt `320 ms`; `2000 Hz`-Guide: **`err = 0,01 ct`** (`refValid = 1`).
+- **C3 (`T3-1`, `src/dsp/pl_mix.{h,c}`, `src/dsp/pl_poly_engine_process.c`):** Stereo-gekoppelter Peak-Limiter (`pl_mix_mix_frame()`, verdrahtet in `pl_mix_process_block()` **und** `pl_poly_engine_process()`) mit **`5 ms` Peak-Hold** (`PL_MIX_LIMIT_HOLD_MS = 5.0f`) und Equal-Crest-Re-Arm (`gNeed <= limGain + 1e-4`) bei normaler Post-Spike-Erholung. Asymmetrisches Stereo (`L/R = +9,54 dB`): **`0,000 dB`** Balance-Drift (vorher `−5,19 dB`); heißer `100 Hz`-Sinus (`amp = 1.8`): **`H3 = −123,6 dB`, `THD(3+5) = 0,0001 %`** (vorher `2,04 %`); Signale `< −0,3 dBFS` bleiben 100 % bit-identisch.
+- **C4 (`tests/carbon2_mix_sidechain_limiter_test.c`, `tests/mono_chain_test.c`, `tests/CMakeLists.txt`):** Neue Core-Testsuite `carbon2_mix_sidechain_limiter` (`22/22 PASS`, `0` RT-Verstöße @ `128/256` Block); in `mono_chain_test.c` (`T2`) `glideMs = 0.0` für exakten `1.0`-Faktor-Vergleich (`0,000e+00`); insgesamt **113/113** Core-Tests.
+- **C5 (Abgestimmtes Golden-Update: `tests/baseline/instance_render.txt`, `tests/router_test.c`):** In `instance_render.txt` ausschließlich `mono_unity` (`1695` Zeilen) und `mono_seven` (`1695` Zeilen) aktualisiert (`poly_midi` und `mix_drywet`: **`0` Diff-Zeilen**); in `router_test.c` die 3 Mono-Hashes aktualisiert und `MIDI_POLY` auf seinen vorbestehenden GCC-16.2.1-`main`-Hash (`0xdb41f48aU`) synchronisiert.
+
+**Verifikation (2026-12-26):**
+- `make test` (`NN=1` **113/113 PASS**), `PL_STRICT_BIT_HASH=1 ./build-core/tests/pl_router_test` (**PASS**), `PL_STRICT_BIT_HASH=1 ./build-core/tests/pl_instance_render_test` (**PASS, 8344/8344**), `make test-dpf` (ASan/UBSan **3/3 PASS**), `./scripts/ci.sh` (**452 s komplett grün** inkl. ASan/UBSan, TSan & `engine_stability`, **0 Warnungen**).
+
+---
+
 ## Carbon-Audit Paket 1 — Motor- & Chor-Klangqualität bei 128/256 Buffergrößen (2026-12-26) ✅️
 
 Umgesetzt gemäß `plans/PLAN_CARBON_1_AUDIO_QUALITY.md` auf `feat/carbon1-audio-quality` (`b733d04`; per Fast-Forward nach `main` gemergt). **0 Parameter-, Latenz- oder Golden-Änderungen** (`103` Host-Parameter, `tests/baseline/*`, `hosts/dpf/` und `docs/` unberührt).
