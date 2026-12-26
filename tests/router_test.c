@@ -288,12 +288,15 @@ static void test_r3(void)
 {
     /* Same-machine determinism + numerical sanity across compilers/libm
      * versions. Set PL_STRICT_BIT_HASH=1 to also check the historical local
-     * x86_64 GCC-16 bit hashes. */
+     * x86_64 GCC-16 bit hashes.
+     * Carbon 2 (T2-2): updated mono-mode hashes (FREE, REFERENCE, MIDI_MONO)
+     * for Voice-0 allpass bypass; MIDI_POLY synced to its pre-existing
+     * GCC 16.2.1 -O3 baseline hash on main (f1f12b3, bit-identical). */
     static const struct { const char* name; int src; uint32_t before; } cases[] = {
-        { "FREE",      PL_SRC_FREE,      0xa801da19U },
-        { "REFERENCE", PL_SRC_REFERENCE, 0xae922fd0U },
-        { "MIDI_MONO", PL_SRC_MIDI_MONO, 0xcbfda99dU },
-        { "MIDI_POLY", PL_SRC_MIDI_POLY, 0xf13334d8U }
+        { "FREE",      PL_SRC_FREE,      0xa1572d1aU },
+        { "REFERENCE", PL_SRC_REFERENCE, 0xd2063dc5U },
+        { "MIDI_MONO", PL_SRC_MIDI_MONO, 0x9c4c62d3U },
+        { "MIDI_POLY", PL_SRC_MIDI_POLY, 0xdb41f48aU }
     };
     const char* strictEnv = getenv("PL_STRICT_BIT_HASH");
     const int strictHash = (strictEnv != NULL && strictEnv[0] == '1');

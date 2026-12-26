@@ -1370,6 +1370,19 @@ pl_add_rt_guard(pl_carbon1_audio_quality_test)
 add_test(NAME carbon1_audio_quality COMMAND pl_carbon1_audio_quality_test)
 
 # ---------------------------------------------------------------------------
+# Carbon Audit Package 2 (C1..C5): Mix-Kohaerenz, Sidechain-Tracking &
+# Stereo-Peak-Limiter (P1..P3 @ 128/256 Block). Reines C11, RT-Guard, "core".
+# ---------------------------------------------------------------------------
+add_executable(pl_carbon2_mix_sidechain_limiter_test
+    carbon2_mix_sidechain_limiter_test.c)
+target_link_libraries(pl_carbon2_mix_sidechain_limiter_test
+    PRIVATE pl_instance pl_dsp m)
+target_compile_options(pl_carbon2_mix_sidechain_limiter_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_carbon2_mix_sidechain_limiter_test)
+add_test(NAME carbon2_mix_sidechain_limiter
+    COMMAND pl_carbon2_mix_sidechain_limiter_test)
+
+# ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #
 #   core : Standardlabel fuer JEDEN registrierten Test ausser dem langsamen

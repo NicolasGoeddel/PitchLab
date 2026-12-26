@@ -559,6 +559,9 @@ PL_VoicePool* pl_voice_pool_create(void)
     pool->envSustainCoef = 0.0f;
     pool->envReleaseCoef = 0.0f;
     pool->envSustain01 = 1.0f;
+    pool->v0ApBlend = 1.0f;
+    pool->v0ApStep  = 1.0f;
+    pool->v0ApInit  = 0;
     pool->orderCounter = 0;
 
     for (v = 0; v < PL_MAX_VOICES; v++) {
@@ -790,6 +793,12 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
                    ((double)PL_AT_SMOOTH_MS * 0.001 * pool->sampleRate)));
     pool->exprCoef = (float)(1.0 - exp(-1.0 /
                      ((double)PL_EXPR_SMOOTH_MS * 0.001 * pool->sampleRate)));
+
+    pool->v0ApStep = (pool->sampleRate > 0.0)
+        ? (float)(1.0 / (0.010 * pool->sampleRate)) : 1.0f;
+    pool->v0ApInit = 0;
+    pool->v0ApBlend = (PL_ATOMIC_LOAD_RLX(&pool->voiceCeiling) == 1)
+        ? 0.0f : 1.0f;
 
     /* Gemeinsame Analyse neu aufbauen (vor den Stimmen, damit die Verzoegerung
      * aus einer Quelle stammt). Mono-intern: 1 Kanal statt nChannels.
@@ -1123,6 +1132,9 @@ void pl_voice_pool_reset(PL_VoicePool* pool)
     /* Keine Carrier-Stimme mehr: alle Stimmen starten IDLE. */
     PL_ATOMIC_STORE_RLX(&pool->channelPressure, 0.0f);
     pool->orderCounter = 0;
+    pool->v0ApInit = 0;
+    pool->v0ApBlend = (PL_ATOMIC_LOAD_RLX(&pool->voiceCeiling) == 1)
+        ? 0.0f : 1.0f;
     pan_center_all(pool);
 }
 

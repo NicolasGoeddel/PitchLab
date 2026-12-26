@@ -21,6 +21,21 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
      * Wert, es gibt keinen Lock und keinen Schreibzugriff von aussen. Danach
      * fallen sie in den normalen IDLE-Skip. */
     ceiling = PL_ATOMIC_LOAD_RLX(&pool->voiceCeiling);
+    {
+        const float apTgt = (ceiling == 1) ? 0.0f : 1.0f;
+        if (!pool->v0ApInit || pool->voices[0].state == PL_VOICE_IDLE) {
+            pool->v0ApBlend = apTgt;
+            pool->v0ApInit = 1;
+        } else if (pool->v0ApBlend < apTgt) {
+            pool->v0ApBlend += pool->v0ApStep;
+            if (pool->v0ApBlend > apTgt)
+                pool->v0ApBlend = apTgt;
+        } else if (pool->v0ApBlend > apTgt) {
+            pool->v0ApBlend -= pool->v0ApStep;
+            if (pool->v0ApBlend < apTgt)
+                pool->v0ApBlend = apTgt;
+        }
+    }
     if (ceiling > 0) {
         for (v = maxV; v < PL_MAX_VOICES; v++) {
             PL_Voice* vo = &pool->voices[v];
@@ -281,11 +296,23 @@ float pl_voice_pool_voice_sample(PL_VoicePool* pool, int voice, int ch, float ra
        (Ausgang wird danach verworfen), damit er nach dem Priming exakt dem
        Dauerlauf entspricht. */
     if (vo->apCoef != 0.0f) {
-        float x1 = vo->apX1[ch];
-        float y1 = vo->apY1[ch];
-        y = vo->apCoef * raw + x1 - vo->apCoef * y1;
-        vo->apX1[ch] = raw;
-        vo->apY1[ch] = y;
+        if (voice == 0 && pool->v0ApBlend < 1.0f) {
+            const float b = pool->v0ApBlend;
+            float x1 = vo->apX1[ch];
+            float y1 = vo->apY1[ch];
+            float apY = vo->apCoef * raw + x1 - vo->apCoef * y1;
+            if (!isfinite(apY) || fabsf(apY) < 1.0e-20f)
+                apY = 0.0f;
+            vo->apX1[ch] = raw;
+            vo->apY1[ch] = apY;
+            y = (b <= 0.0f) ? raw : (raw + b * (apY - raw));
+        } else {
+            float x1 = vo->apX1[ch];
+            float y1 = vo->apY1[ch];
+            y = vo->apCoef * raw + x1 - vo->apCoef * y1;
+            vo->apX1[ch] = raw;
+            vo->apY1[ch] = y;
+        }
     } else {
         y = raw;
     }

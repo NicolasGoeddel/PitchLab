@@ -906,6 +906,8 @@ if (s->detector != NULL && s->monoScratch != NULL
             mainF0 = s->freezeCapturedF0;
             mainVoiced = 1;
         }
+        pl_reference_track_set_glide_ms(s->refTrack,
+                                        pl_inst_bget(s, PL_PARAM_GLIDE_MS));
         pl_reference_track_set_f0(s->refTrack,
             mainF0, mainVoiced,
             (rres != NULL) ? rres->f0Fast : 0.0f,
@@ -1206,6 +1208,10 @@ static void chunk_mode_sidechain(PL_Instance* s, PL_ChunkCtx* c,
     pl_poly_swap_set_dry_wet(s->polySwap,
                              pl_inst_bget(s, PL_PARAM_DRY_WET) * 0.01f);
     pl_poly_swap_set_pitch_offset_semitones(s->polySwap, semis);
+    /* Carbon 2 (T2-4): Engine-Glide im Sidechain-Modus auf 0, da glideMs
+     * bereits ausschliesslich log2(f0_ref) in PL_ReferenceTrack glaettet
+     * (analog zu Scale / MIDI Chord). So bleibt 1/f0_main ohne Glide-Lag. */
+    pl_poly_swap_set_glide_ms(s->polySwap, 0.0f);
 
     /* Referenzfaktor direkt in Stimme 0 (gueltig, auch 1.0 bei "nie eine
      * Referenz" - so kann keine Notenmathematik/A4 hineinspielen). */
@@ -1964,16 +1970,17 @@ if (!c->harmonyScaleMode && !c->harmonyChordMode) {
     for (pv = 0; pv < PL_MAX_VOICES; ++pv)
         s->prevHarmonyNotes[pv] = -1;
 }
-/* Audit D1: Nach dem Verlassen von MIDI Chord/Scale stets den Nutzer-
- * Glide wiederherstellen - unabhaengig davon, ob ein Akkord/eine Skala
- * gehalten wurde (sonst bleibt glideMs nach einem Besuch dauerhaft 0). */
-if (s->prevHarmonyGlideActive
-    && !(c->harmonyScaleMode || c->harmonyChordMode)) {
+/* Audit D1 / Carbon 2 (T2-4): Nach dem Verlassen von MIDI Chord/Scale oder
+ * Sidechain stets den Nutzer-Glide wiederherstellen - unabhaengig davon, ob
+ * ein Akkord/eine Skala gehalten wurde (sonst bleibt glideMs dauerhaft 0). */
+const int extGlideMode = (c->harmonyScaleMode || c->harmonyChordMode
+                          || c->srcBlock == PL_SRC_REFERENCE) ? 1 : 0;
+if (s->prevHarmonyGlideActive && !extGlideMode) {
     if (s->polySwap != NULL)
         pl_poly_swap_set_glide_ms(s->polySwap,
                                   pl_inst_bget(s, PL_PARAM_GLIDE_MS));
 }
-s->prevHarmonyGlideActive = (c->harmonyScaleMode || c->harmonyChordMode) ? 1 : 0;
+s->prevHarmonyGlideActive = extGlideMode;
 
 /* Audit D1: Beim Verlassen von {MIDI_MONO, MIDI_POLY} duerfen weder
  * gedrueckte/gesustainete Tasten noch klingende Stimmen in einen anderen

@@ -16,8 +16,6 @@
 /* Hysterese-Schwellen in dBFS (linear umgerechnet). */
 #define PL_REF_ON_DBFS        ( -70.0 )
 #define PL_REF_HYST_DB        ( 3.0 )    /* Aus-Schwelle = Ein - 3 dB */
-/* 1-Pol-Glaettung des log2-Faktors (kurz, damit Vibrato erhalten bleibt). */
-#define PL_REF_TAU_SEC        ( 0.010 )
 /* Fallback-dt, falls ohne Aktivitaetsaufruf gearbeitet wird (~5.3 ms). */
 #define PL_REF_DEFAULT_DT     ( 0.00533 )
 
@@ -34,8 +32,11 @@ struct PL_ReferenceTrack {
 
     int    active;
 
-    double logF;        /* 1-Pol-Zustand: log2(Faktor) */
+    double logF;        /* aktueller Faktor-Zustand: log2(Faktor) */
     int    logValid;    /* 1 = logF enthaelt eine gueltige Referenz */
+    double glideMs;     /* Ziel-Glide (ms) nur fuer log2(f0_ref), Default 0 */
+    double logRef;      /* geglaettetes log2(f0_ref) */
+    int    logRefValid; /* 1 = logRef initialisiert */
     int    factorValid; /* 1 = aktuelle Referenz gueltig */
     int    factorEver;  /* 1 = seit reset mind. einmal gueltig */
     double rawRatio;
@@ -61,6 +62,7 @@ PL_ReferenceTrack* pl_reference_track_create(void)
     t->onThresh = pl_ref_db_to_lin(PL_REF_ON_DBFS);
     t->offThresh = pl_ref_db_to_lin(PL_REF_ON_DBFS - PL_REF_HYST_DB);
     t->logF = 0.0;
+    t->glideMs = 0.0;
     t->rawRatio = 1.0;
 
     pl_reference_track_reset(t);
@@ -114,6 +116,8 @@ void pl_reference_track_reset(PL_ReferenceTrack* t)
     t->active = 0;
     t->logF = 0.0;
     t->logValid = 0;
+    t->logRef = 0.0;
+    t->logRefValid = 0;
     t->factorValid = 0;
     t->factorEver = 0;
     t->rawRatio = 1.0;
@@ -197,6 +201,17 @@ int pl_reference_track_is_active(const PL_ReferenceTrack* t)
     return (t != NULL) ? t->active : 0;
 }
 
+void pl_reference_track_set_glide_ms(PL_ReferenceTrack* t, float glideMs)
+{
+    if (t == NULL)
+        return;
+    if (!isfinite(glideMs) || glideMs < 0.0f)
+        glideMs = 0.0f;
+    if (glideMs > 3000.0f)
+        glideMs = 3000.0f;
+    t->glideMs = (double)glideMs;
+}
+
 void pl_reference_track_set_f0(PL_ReferenceTrack* t,
                                float f0Main, int voicedMain,
                                float f0Ref,  int voicedRef)
@@ -240,15 +255,20 @@ void pl_reference_track_set_f0(PL_ReferenceTrack* t,
     }
 
     {
-        double targetLog = log(ratio) / log(2.0);
+        const double targetLogRef  = log((double)f0Ref) / log(2.0);
+        const double targetLogMain = log((double)f0Main) / log(2.0);
 
-        if (!t->logValid) {
-            t->logF = targetLog;
-            t->logValid = 1;
+        if (!t->logRefValid || t->glideMs <= 0.0) {
+            t->logRef      = targetLogRef;
+            t->logRefValid = 1;
         } else {
-            double alpha = 1.0 - exp(-dt / PL_REF_TAU_SEC);
-            t->logF += alpha * (targetLog - t->logF);
+            const double tauSec = t->glideMs * 0.001;
+            const double alpha  = 1.0 - exp(-dt / tauSec);
+            t->logRef += alpha * (targetLogRef - t->logRef);
         }
+
+        t->logF     = t->logRef - targetLogMain;
+        t->logValid = 1;
     }
 
     t->factorValid = 1;

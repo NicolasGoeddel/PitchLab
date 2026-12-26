@@ -26,12 +26,12 @@
 extern "C" {
 #endif
 
-/* Suchbereich/Plausibilitaet der f0-Werte (identisch zum Hauptdetektor:
- * 25..1200 Hz, Zweipfad). Der frueher hier benutzte 55-Hz-Bereich verhinderte
- * die Bassreferenz (E1 = 41,2 Hz); der Detektor selbst liefert seit dem
- * Zweipfad bereits bis 25 Hz. */
+/* Suchbereich/Plausibilitaet der f0-Werte (entspricht dem Deskriptorbereich
+ * 25..4000 Hz, Zweipfad). Der frueher hier benutzte 55-Hz-Bereich verhinderte
+ * die Bassreferenz (E1 = 41,2 Hz); die 1200-Hz-Grenze blockierte hohe
+ * Guide-Signale oberhalb von D6. */
 #define PL_REF_F_MIN_HZ   ( 25.0f )
-#define PL_REF_F_MAX_HZ   ( 1200.0f )
+#define PL_REF_F_MAX_HZ   ( 4000.0f )
 
 /* Grenzen des Referenz-Faktors (identisch zu Codec/Engine, -2 .. +4 Oktaven). */
 #define PL_REF_RATIO_MIN  ( 0.125f )
@@ -56,6 +56,11 @@ int pl_reference_track_update_activity(PL_ReferenceTrack* t,
 
 /* 1 = input_2 aktuell belegt. */
 int pl_reference_track_is_active(const PL_ReferenceTrack* t);
+
+/* Setzt die Glide-Zeitkonstante (ms, 0..3000) ausschliesslich fuer die
+ * Ziel-Tonhoehe log2(f0_ref). 0 ms = sofortiger Snap ohne zusaetzliche
+ * Mindestglaettung; 1/f0_main bleibt immer ungeglidet. Allokations-/lockfrei. */
+void pl_reference_track_set_glide_ms(PL_ReferenceTrack* t, float glideMs);
 
 /* Setzt die (von den Detektoren bereits geglaetteten) f0-Werte. Berechnet
  * f0_ref/f0_main inkl. 1-Pol-Glaettung, Hold und Oktav-/Ausreisserschutz.

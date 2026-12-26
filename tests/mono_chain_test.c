@@ -377,7 +377,10 @@ static int test_t2(int lat)
      * input_2 ist der Referenz-Faktor exakt 1.0. Verglichen wird ab dem Ende
      * der Gate-Blende, weil der Referenzlauf das Gate von Anfang an offen
      * haelt, die Instanz es erst bei "voiced" oeffnet. */
-    block_mono(&b, 1.0, 100.0, 80.0, PL_SRC_REFERENCE);
+    /* Carbon 2 (T2-4): glideMs=0.0 hier, weil Glide in PL_SRC_REFERENCE nun
+     * ausschliesslich log2(f0_ref) glaettet und 1/f0_main ungeglidet laesst;
+     * bei identischem Sinus liefert 0 ms den exakten Faktor 1.0 (0.0e+00). */
+    block_mono(&b, 1.0, 100.0, 0.0, PL_SRC_REFERENCE);
     s = make_instance(&b);
     if (s == NULL)
         return 1;

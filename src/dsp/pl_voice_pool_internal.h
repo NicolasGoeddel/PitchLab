@@ -130,6 +130,13 @@ struct PL_VoicePool {
     float           envSustainCoef;
     float           envReleaseCoef;
     float           envSustain01;
+    /* Carbon 2 (T2-2): Voice-0 allpass bypass in mono modes (voiceCeiling == 1).
+     * 0.0 = exact bypass, 1.0 = exact legacy allpass (100 % bit-identical for
+     * polyphonic modes). Linear 10 ms ramp handles live MIDI Mono Unison toggles
+     * without clicks; snaps immediately on cold start or while Voice 0 is IDLE. */
+    float           v0ApBlend;
+    float           v0ApStep;
+    int             v0ApInit;
     unsigned long long orderCounter;
     PL_Voice voices[PL_MAX_VOICES];
 };

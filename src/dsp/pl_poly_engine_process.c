@@ -1683,9 +1683,13 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                 gateOpen = (pl_voice_pool_active_count(eng->pool) > 0) ? 1 : 0;
 
             pl_mix_tick(eng->mix, gateOpen);
-            for (ch = 0; ch < nCh; ch++) {
-                if (out[ch] != NULL)
-                    out[ch][s] = pl_mix_mix_ch(eng->mix, ch, wet[ch]);
+            {
+                float mixOut[PL_MAX_CHANNELS];
+                pl_mix_mix_frame(eng->mix, wet, mixOut, nCh);
+                for (ch = 0; ch < nCh; ch++) {
+                    if (out[ch] != NULL)
+                        out[ch][s] = mixOut[ch];
+                }
             }
         }
 

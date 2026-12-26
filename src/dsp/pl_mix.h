@@ -62,6 +62,10 @@ extern "C" {
 /* Limiter-Ceiling: -0.3 dBFS (Linearwert in prepare(): ~0.96605). */
 #define PL_MIX_LIMIT_DB      (-0.3f)
 
+/* Peak-Hold-Zeit des Limiters vor dem 50-ms-Release (5 ms deckt Halbwellen
+ * bis ~100 Hz ab und verhindert tieffrequentes Halbwellen-Clipping). */
+#define PL_MIX_LIMIT_HOLD_MS  5.0f
+
 /* WP-92: Choir Tone auf dem Wet-Bus. Zwei RBJ-Shelves 2. Ordnung
  * (S = 1, Butterworth-Flanke) formen NUR das Wet-Signal, bevor es in die
  * Dry/Wet-Mischung geht. Damit bleibt der Dry-Pfad unberuehrt und es entsteht
@@ -122,6 +126,13 @@ void    pl_mix_push(PL_Mix* m, float dryMono);
 /* Pro Sample/Kanal: mischt Dry (aus dem Tap) und Wet, wendet Gate-Gewichtung
  * und Limiter an. `wet` ist der rohe Wet-Wert des Kanals. */
 float   pl_mix_mix_ch(PL_Mix* m, int ch, float wet);
+
+/* Pro Sample (Stereo-verlinkt): mischt Dry und Wet fuer 1..2 Kanaele mit
+ * gemeinsamem Peak-Limiter-Gain (gNeed = min(gNeedL, gNeedR)) und
+ * PL_MIX_LIMIT_HOLD_MS Peak-Hold. `wetIn` und `outSample` duerfen
+ * identisch sein. */
+void    pl_mix_mix_frame(PL_Mix* m, const float* wetIn, float* outSample,
+                         int nCh);
 
 /* Bequeme Blockverarbeitung. `io` enthaelt auf dem Weg hinein das Wet-Signal
  * je Kanal und auf dem Weg hinaus die Mischung. `dryMono` ist das Rohsignal

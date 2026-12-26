@@ -191,10 +191,12 @@ struct PL_Mix {
     float  gateGain;
     float  gateStep;        /* Schrittweite je Sample */
 
-    /* Peak-Limiter. */
+    /* Peak-Limiter (stereo-verlinkt mit Peak-Hold). */
     float  limThresh;
     float  limRelCoef;
-    float  limGain[PL_MIX_MAX_CH];
+    float  limGain;        /* stereo-verlinkter Limiter-Gain (0..1) */
+    int    limHoldSamples; /* Peak-Hold-Laenge in Samples (5 ms)    */
+    int    limHoldLeft;    /* verbleibende Hold-Samples vor Release */
 
     /* WP-92: Choir Tone. Die Ziele kommen thread-safe von aussen (atomar),
      * geglaettet wird im Audio-Pfad (pl_mix_tick), gefiltert nur das Wet. */
@@ -454,10 +456,11 @@ PL_Mix* pl_mix_create(void)
     m->fadeLen    = 1;
     m->dwCoef     = 1.0f;
     m->gateStep   = 1.0f;
-    m->limThresh  = powf(10.0f, PL_MIX_LIMIT_DB / 20.0f);
-    m->limRelCoef = 0.0f;
-    m->limGain[0] = 1.0f;
-    m->limGain[1] = 1.0f;
+    m->limThresh      = powf(10.0f, PL_MIX_LIMIT_DB / 20.0f);
+    m->limRelCoef     = 0.0f;
+    m->limGain        = 1.0f;
+    m->limHoldSamples = (int)((double)PL_MIX_LIMIT_HOLD_MS * 0.001 * 48000.0 + 0.5);
+    m->limHoldLeft    = 0;
     m->wetCoef    = 0.0f;
     m->gateGain   = 1.0f;
     m->prepared   = 0;
@@ -543,6 +546,9 @@ void pl_mix_prepare(PL_Mix* m, double sampleRate, int nChannels,
     m->limThresh  = powf(10.0f, PL_MIX_LIMIT_DB / 20.0f);
     m->limRelCoef = (float)(1.0
         - exp(-1.0 / ((double)PL_MIX_LIMIT_RELEASE_S * sampleRate)));
+    m->limHoldSamples = (int)((double)PL_MIX_LIMIT_HOLD_MS * 0.001 * sampleRate + 0.5);
+    if (m->limHoldSamples < 0)
+        m->limHoldSamples = 0;
 
     /* Startlatenz ohne Fade. */
     m->latency  = mix_clamp_latency(m, latencySamples);
@@ -662,8 +668,8 @@ void pl_mix_reset(PL_Mix* m)
     /* Gate offen starten (kein Einblenden von Stille bei Reset). */
     m->gateGain = 1.0f;
 
-    m->limGain[0] = 1.0f;
-    m->limGain[1] = 1.0f;
+    m->limGain     = 1.0f;
+    m->limHoldLeft = 0;
 
     m->fading   = 0;
     m->fadeFrom = m->latency;
@@ -748,17 +754,12 @@ void pl_mix_tick(PL_Mix* m, int gateOpen)
         m->gateGain = 0.0f;
 }
 
-float pl_mix_mix_ch(PL_Mix* m, int ch, float wet)
+static float mix_pre_limit_ch(PL_Mix* m, int ch, float wet)
 {
     float dry;
     float w;
     float g;
     float x;
-    float a;
-    float gNeed;
-
-    if (m == NULL)
-        return 0.0f;
 
     if (ch < 0 || ch >= PL_MIX_MAX_CH)
         ch = 0;
@@ -780,20 +781,42 @@ float pl_mix_mix_ch(PL_Mix* m, int ch, float wet)
 
     /* Dry wird nicht gegated, nur der Wet-Anteil. */
     x = dry * (1.0f - w) + wet * g * w;
+    if (!isfinite(x))
+        x = 0.0f;
+    return x;
+}
 
-    /* Peak-Limiter: instant attack, langsames Release. */
-    a = fabsf(x);
-    gNeed = (a > m->limThresh) ? (m->limThresh / a) : 1.0f;
-    if (gNeed < m->limGain[ch])
-        m->limGain[ch] = gNeed;                                    /* instant */
-    else
-        m->limGain[ch] += (1.0f - m->limGain[ch]) * m->limRelCoef;  /* release */
+static float mix_limiter_step(PL_Mix* m, float maxAbs)
+{
+    const float gNeed = (maxAbs > m->limThresh)
+                      ? (m->limThresh / maxAbs) : 1.0f;
 
-    x *= m->limGain[ch];
+    if (gNeed < m->limGain) {
+        m->limGain     = gNeed;
+        m->limHoldLeft = m->limHoldSamples;
+    } else if (gNeed <= m->limGain + 1.0e-4f && m->limGain < 1.0f) {
+        /* Gleich hohe Folge-Halbwelle (innerhalb ~0,001 dB): Hold neu
+         * aufziehen fuer flache Verstaerkung ohne Waveshaping; kleinere
+         * Signale nach einer lauten Spitze erholen sich normal. */
+        m->limHoldLeft = m->limHoldSamples;
+    } else if (m->limHoldLeft > 0) {
+        m->limHoldLeft--;
+    } else {
+        m->limGain += (1.0f - m->limGain) * m->limRelCoef;
+        if (!isfinite(m->limGain) || m->limGain > 1.0f)
+            m->limGain = 1.0f;
+    }
+    return m->limGain;
+}
+
+static float mix_post_limit_sample(PL_Mix* m, float pre, float gain)
+{
+    float x = pre * gain;
 
     /* NaN/Inf-Schutz: Zustand nie in einen unendlichen Zustand laufen lassen. */
     if (!isfinite(x)) {
-        m->limGain[ch] = 1.0f;
+        m->limGain     = 1.0f;
+        m->limHoldLeft = 0;
         x = 0.0f;
     }
 
@@ -808,6 +831,46 @@ float pl_mix_mix_ch(PL_Mix* m, int ch, float wet)
         x = 0.0f;
 
     return x;
+}
+
+float pl_mix_mix_ch(PL_Mix* m, int ch, float wet)
+{
+    float pre;
+    float gain;
+
+    if (m == NULL)
+        return 0.0f;
+
+    pre  = mix_pre_limit_ch(m, ch, wet);
+    gain = mix_limiter_step(m, fabsf(pre));
+    return mix_post_limit_sample(m, pre, gain);
+}
+
+void pl_mix_mix_frame(PL_Mix* m, const float* wetIn, float* outSample, int nCh)
+{
+    float pre[PL_MIX_MAX_CH];
+    float maxAbs = 0.0f;
+    float gain;
+    int ch;
+
+    if (m == NULL || wetIn == NULL || outSample == NULL || nCh <= 0)
+        return;
+
+    if (nCh > PL_MIX_MAX_CH)
+        nCh = PL_MIX_MAX_CH;
+
+    for (ch = 0; ch < nCh; ch++) {
+        float a;
+        pre[ch] = mix_pre_limit_ch(m, ch, wetIn[ch]);
+        a = fabsf(pre[ch]);
+        if (a > maxAbs)
+            maxAbs = a;
+    }
+
+    gain = mix_limiter_step(m, maxAbs);
+
+    for (ch = 0; ch < nCh; ch++)
+        outSample[ch] = mix_post_limit_sample(m, pre[ch], gain);
 }
 
 void pl_mix_process_block(PL_Mix* m, const float* dryMono,
@@ -826,6 +889,8 @@ void pl_mix_process_block(PL_Mix* m, const float* dryMono,
 
     for (i = 0; i < n; i++) {
         float d = (dryMono != NULL) ? dryMono[i] : 0.0f;
+        float wet[PL_MIX_MAX_CH];
+        float out[PL_MIX_MAX_CH];
 
         /* Erst pushen (Dry-Ring/Tap), dann ticken, dann mischen. So ist auch
          * In-Place (dryMono == io[0]) korrekt: der Rohwert wird gelesen, bevor
@@ -833,12 +898,12 @@ void pl_mix_process_block(PL_Mix* m, const float* dryMono,
         pl_mix_push(m, d);
         pl_mix_tick(m, gateOpen);
 
+        for (ch = 0; ch < nCh; ch++)
+            wet[ch] = (io[ch] != NULL) ? io[ch][i] : 0.0f;
+        pl_mix_mix_frame(m, wet, out, nCh);
         for (ch = 0; ch < nCh; ch++) {
-            float wet;
-            if (io[ch] == NULL)
-                continue;
-            wet = io[ch][i];
-            io[ch][i] = pl_mix_mix_ch(m, ch, wet);
+            if (io[ch] != NULL)
+                io[ch][i] = out[ch];
         }
     }
 }
