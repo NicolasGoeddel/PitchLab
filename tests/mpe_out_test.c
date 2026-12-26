@@ -11,6 +11,8 @@
  *   MO7 PL_Instance Scale SATB / 16-voice Custom Choir / Fixed Stack / Freeze
  *   MO8 Unified MPE legato sweeps, onset retrigger/refractory, bend rail,
  *       continuous Channel Pressure, cold-start silence
+ *   MO9 Latency alignment (PSOLA 0-delay, Vocoder L-D, Fixed Root full L)
+ *       and fast-attack Velocity/Channel Pressure envelope
  */
 
 #include "pl_instance.h"
@@ -20,6 +22,7 @@
 #include "pl_midi_types.h"
 #include "pl_mpe_out.h"
 #include "pl_params.h"
+#include "pl_pitch_detect.h"
 #include "pl_poly_engine.h"
 #include "pl_rt_guard.h"
 #include "pl_voice_pool.h"
@@ -1110,24 +1113,24 @@ static void test_mo8_sweep_free(void)
     }
 
     frame_default(&f, PL_MIDI_OUT_MODE_VOICES_MPE, 0);
-    f.nVoices = 1;
-    voice_set(&f, 0, 1, -1, 60.0f, 0.0f);
+    f.nVoices = 0;
     pl_mpe_out_reset(m);
     n = pl_mpe_out_process(m, &f, 0.00533f, ev, 128); /* handshake */
     (void)n;
 
-    /* Pitch-derived start needs 15 ms confirmation (3 blocks at 5.33 ms). */
-    for (t = 0; t < 8 && !started; ++t) {
-        n = pl_mpe_out_process(m, &f, 0.00533f, ev, 128);
-        for (i = 0; i < n; ++i) {
-            if (ev[i].type == PL_MIDI_NOTE_ON && ev[i].velocity > 0) {
-                ++noteOns;
-                if (ev[i].note == 60) started = 1;
-            }
+    /* First voiced frame at pitch 60: MPE Note-On fires immediately (0 ms
+     * confirmation wait; Pitch Bend tracks continuously from frame 1). */
+    f.nVoices = 1;
+    voice_set(&f, 0, 1, -1, 60.0f, 0.0f);
+    n = pl_mpe_out_process(m, &f, 0.00533f, ev, 128);
+    for (i = 0; i < n; ++i) {
+        if (ev[i].type == PL_MIDI_NOTE_ON && ev[i].velocity > 0) {
+            ++noteOns;
+            if (ev[i].note == 60) started = 1;
         }
     }
-    check(started && noteOns == 1, "MO8a1 Free-mode start confirms and emits 1 Note-On",
-          "15 ms candidate timer, note 60");
+    check(started && noteOns == 1, "MO8a1 Free-mode Note-On on first voiced frame (0 ms)",
+          "no 15 ms confirmation wait, note 60");
 
     for (t = 1; t <= 120; ++t) {
         const float cont = 60.0f + 0.1f * (float)t;
@@ -1475,11 +1478,236 @@ static void test_mo8_cold_start(void)
     pl_mpe_out_destroy(&m);
 }
 
+/* --- MO9: Latency alignment & fast-attack envelope ------------------------ */
+
+typedef struct {
+    int latency;
+    long long handshakeAbs;
+    long long firstNoteOnAbs;
+    int firstNoteOnVel;
+    int firstNoteOnCh;
+    int firstPressure;
+    int pressureCount;
+    int lastPressure;
+    int pressureOutOfRange;
+} Mo9Trace;
+
+static void mo9_reset(Mo9Trace* t)
+{
+    memset(t, 0, sizeof(*t));
+    t->latency = 0;
+    t->handshakeAbs = -1;
+    t->firstNoteOnAbs = -1;
+    t->firstNoteOnCh = -1;
+    t->firstPressure = -1;
+    t->lastPressure = -1;
+}
+
+static int mo9_run(int motor, int fftIdx, int src, int ref, int det, int prof, float minHz,
+                   int midiMode, double sr, int blk, double toneHz, float amp, double decayTau,
+                   int onsetBlk, int totalBlks, Mo9Trace* tr)
+{
+    PL_ParamBlock pb;
+    PL_Instance* inst;
+    PL_MidiOutEvent evs[PL_INSTANCE_MAX_OUT_EVENTS];
+    float inBuf[1024], outBuf[1024];
+    double phase = 0.0;
+    int pos;
+    int prevP = -1;
+    const int onsetSmp = onsetBlk * blk;
+    const int totalSmp = totalBlks * blk;
+
+    mo9_reset(tr);
+    init_param_block(&pb);
+    pb.value[PL_PARAM_ENGINE_MOTOR] = (float)motor;
+    pb.value[PL_PARAM_FFT_SIZE] = (float)fftIdx;
+    pb.value[PL_PARAM_PITCH_SOURCE] = (float)src;
+    pb.value[PL_PARAM_PITCH_REFERENCE] = (float)ref;
+    pb.value[PL_PARAM_PITCH_DETECTOR] = (float)det;
+    pb.value[PL_PARAM_DETECTION_PROFILE] = (float)prof;
+    pb.value[PL_PARAM_PITCH_MIN_HZ] = minHz;
+    pb.value[PL_PARAM_MIDI_OUT_MODE] = (float)midiMode;
+    pb.value[PL_PARAM_MIDI_OUT_ENABLED] = 1.0f;
+    pb.value[PL_PARAM_MPE_OUT_BEND_RANGE] = 48.0f;
+    pb.value[PL_PARAM_DRY_WET] = 100.0f;
+    pb.value[PL_PARAM_MAX_VOICES] = 8.0f;
+
+    inst = pl_instance_create();
+    if (inst == NULL) return 0;
+    pl_instance_prepare(inst, sr, blk, 1, 1, &pb);
+    pl_instance_service(inst);
+    pl_instance_service(inst);
+    tr->latency = pl_instance_latency(inst);
+
+    /* Consume the prepare-time panic block so the measured loop starts at a
+     * clean local block 0. In local coordinates the first MPE handshake is
+     * emitted at sample 0 and therefore arrives at exactly the configured
+     * PL_MidiDelay value. */
+    {
+        const float* inP[1] = {inBuf};
+        float* outP[1] = {outBuf};
+        int nEv = 0;
+        memset(inBuf, 0, sizeof(inBuf));
+        pb.generation++;
+        pl_instance_begin_block(inst, &pb);
+        pl_instance_process(inst, (const float* const*)inP, outP, 1, 1, blk, NULL, 0, evs,
+                            PL_INSTANCE_MAX_OUT_EVENTS, &nEv);
+    }
+
+    pos = 0;
+    while (pos + blk <= totalSmp) {
+        int i, nEv = 0, k;
+        const float* inP[1] = {inBuf};
+        float* outP[1] = {outBuf};
+        memset(inBuf, 0, sizeof(inBuf));
+        if (pos >= onsetSmp) {
+            const double inc = 2.0 * MO_PI * toneHz / sr;
+            for (i = 0; i < blk; ++i) {
+                const double tSec = (double)(pos + i - onsetSmp) / sr;
+                const double env = (decayTau > 0.0) ? exp(-tSec / decayTau) : 1.0;
+                inBuf[i] = (float)(amp * env * sin(phase + inc * (double)i));
+            }
+            phase = fmod(phase + inc * (double)blk, 2.0 * MO_PI);
+        }
+        pb.generation++;
+        pl_instance_begin_block(inst, &pb);
+        pl_instance_process(inst, (const float* const*)inP, outP, 1, 1, blk, NULL, 0, evs,
+                            PL_INSTANCE_MAX_OUT_EVENTS, &nEv);
+        for (k = 0; k < nEv; ++k) {
+            const long long tAbs = (long long)pos + evs[k].sampleOffset;
+            const PL_MidiEvent* e = &evs[k].event;
+            if (tr->handshakeAbs < 0 && e->type == PL_MIDI_CC && e->channel == 1 && e->note == 6 &&
+                e->velocity == 15) {
+                tr->handshakeAbs = tAbs;
+            }
+            if (tr->firstNoteOnAbs < 0 && e->type == PL_MIDI_NOTE_ON && e->velocity > 0 &&
+                e->channel >= 1 && e->channel <= 16) {
+                tr->firstNoteOnAbs = tAbs;
+                tr->firstNoteOnVel = e->velocity;
+                tr->firstNoteOnCh = e->channel;
+            }
+            if (tr->firstNoteOnCh >= 0 && e->channel == tr->firstNoteOnCh &&
+                e->type == PL_MIDI_CHANNEL_PRESSURE && tAbs >= tr->firstNoteOnAbs) {
+                const int p = e->velocity;
+                if (p < 0 || p > 127) tr->pressureOutOfRange = 1;
+                if (tr->firstPressure < 0) tr->firstPressure = p;
+                prevP = p;
+                tr->lastPressure = p;
+                ++tr->pressureCount;
+            }
+        }
+        pos += blk;
+    }
+    (void)prevP;
+    pl_instance_destroy(&inst);
+    return 1;
+}
+
+static void test_mo9a_psola_zero_delay(void)
+{
+    Mo9Trace tr;
+    const double detMs =
+        (double)pl_pitch_detect_nominal_sync_ms(1 /* YIN Fast */, 1 /* Bass */, 60.0f);
+    const int detSmp = (int)floor(detMs * 0.001 * (double)MO_SR + 0.5);
+    const long long onset = 20LL * MO_BLK;
+    const int ok = mo9_run(1 /* PSOLA */, 2 /* 4096 */, PL_SRC_FREE, PL_REF_SNAP_TO_NOTE,
+                           1 /* YIN Fast */, 1 /* Bass */, 60.0f, PL_MIDI_OUT_MODE_VOICES_MPE,
+                           (double)MO_SR, MO_BLK, 110.0, 0.5f, 0.0, 20, 120, &tr);
+    const int expectedDelay = (tr.latency > detSmp) ? (tr.latency - detSmp) : 0;
+    const long long tOnRel = (tr.firstNoteOnAbs >= 0) ? (tr.firstNoteOnAbs - onset) : -1;
+
+    printf("\n[MO9a] PSOLA + YIN Fast Bass + Free + Voices (MPE): 0-sample MIDI delay\n");
+    {
+        char detail[224];
+        snprintf(detail, sizeof(detail),
+                 "L=%d smp (%.2f ms) Ddet=%d smp (%.1f ms) delay=%lld noteOn=+%.2f ms", tr.latency,
+                 1000.0 * (double)tr.latency / (double)MO_SR, detSmp, detMs, tr.handshakeAbs,
+                 tOnRel >= 0 ? 1000.0 * (double)tOnRel / (double)MO_SR : -1.0);
+        check(ok && tr.latency > 0 && 1000.0 * (double)tr.latency / (double)MO_SR > 10.0 &&
+                  1000.0 * (double)tr.latency / (double)MO_SR < 25.0 && expectedDelay == 0 &&
+                  tr.handshakeAbs == 0,
+              "MO9a1 PSOLA 18 ms -> 0-sample MIDI delay", detail);
+        check(tOnRel >= 0 && tOnRel < (long long)detSmp,
+              "MO9a2 Note-On before nominal detector sync (no +15 ms confirm)", detail);
+    }
+}
+
+static void test_mo9b_vocoder_alignment(void)
+{
+    Mo9Trace tr;
+    const double detMs =
+        (double)pl_pitch_detect_nominal_sync_ms(1 /* YIN Fast */, 0 /* Vocal */, 60.0f);
+    const int detSmp = (int)floor(detMs * 0.001 * (double)MO_SR + 0.5);
+    const long long onset = 20LL * MO_BLK;
+    const int ok = mo9_run(0 /* Phase Vocoder */, 2 /* 4096 */, PL_SRC_FREE, PL_REF_SNAP_TO_NOTE,
+                           1 /* YIN Fast */, 0 /* Vocal */, 60.0f, PL_MIDI_OUT_MODE_VOICES_MPE,
+                           (double)MO_SR, MO_BLK, 110.0, 0.5f, 0.0, 20, 150, &tr);
+    const int expectedDelay = (tr.latency > detSmp) ? (tr.latency - detSmp) : 0;
+    const long long tOnRel = (tr.firstNoteOnAbs >= 0) ? (tr.firstNoteOnAbs - onset) : -1;
+
+    printf("\n[MO9b] Phase Vocoder 4096 + YIN Fast Vocal + Free: L_audio - D_det alignment\n");
+    {
+        char detail[224];
+        snprintf(detail, sizeof(detail),
+                 "L=%d (%.2f ms) Ddet=%d (%.1f ms) delay=%lld expected=%d noteOn=+%.2f ms",
+                 tr.latency, 1000.0 * (double)tr.latency / (double)MO_SR, detSmp, detMs,
+                 tr.handshakeAbs, expectedDelay,
+                 tOnRel >= 0 ? 1000.0 * (double)tOnRel / (double)MO_SR : -1.0);
+        check(ok && tr.latency > detSmp && expectedDelay > 0 &&
+                  tr.handshakeAbs == (long long)expectedDelay,
+              "MO9b1 Vocoder delay = L_audio - D_det", detail);
+        check(tOnRel >= 0 && tOnRel >= (long long)(tr.latency - detSmp - MO_BLK) &&
+                  tOnRel <= (long long)(tr.latency + MO_BLK),
+              "MO9b2 Note-On lands near Vocoder audio latency (~88 ms)", detail);
+    }
+}
+
+static void test_mo9c_fixed_root_full_delay(void)
+{
+    Mo9Trace tr;
+    const int ok = mo9_run(0 /* Phase Vocoder */, 2 /* 4096 */, PL_SRC_MIDI_POLY, PL_REF_FIXED_A4,
+                           1 /* YIN Fast */, 0 /* Vocal */, 60.0f, PL_MIDI_OUT_MODE_VOICES_MPE,
+                           (double)MO_SR, MO_BLK, 110.0, 0.5f, 0.0, 20, 30, &tr);
+
+    printf("\n[MO9c] MIDI Poly + Fixed Root + Phase Vocoder: full L_audio delay\n");
+    {
+        char detail[192];
+        snprintf(detail, sizeof(detail), "L=%d smp (%.2f ms) delay=%lld smp", tr.latency,
+                 1000.0 * (double)tr.latency / (double)MO_SR, tr.handshakeAbs);
+        check(ok && tr.latency > 0 && 1000.0 * (double)tr.latency / (double)MO_SR > 80.0 &&
+                  1000.0 * (double)tr.latency / (double)MO_SR < 95.0 &&
+                  tr.handshakeAbs == (long long)tr.latency,
+              "MO9c Fixed Root keeps full audio delay (L_audio)", detail);
+    }
+}
+
+static void test_mo9d_fast_attack(void)
+{
+    Mo9Trace tr;
+    const int ok =
+        mo9_run(1 /* PSOLA */, 2 /* 4096 */, PL_SRC_FREE, PL_REF_SNAP_TO_NOTE, 1 /* YIN Fast */,
+                1 /* Bass */, 60.0f, PL_MIDI_OUT_MODE_VOICES_MPE, (double)MO_SR, MO_BLK, 110.0,
+                0.7071f /* -6 dBFS RMS */, 0.25, 20, 160, &tr);
+
+    printf("\n[MO9d] Fast-Attack Envelope: crisp Velocity/Channel Pressure\n");
+    {
+        char detail[192];
+        snprintf(detail, sizeof(detail), "vel=%d p0=%d pLast=%d pCount=%d outOfRange=%d",
+                 tr.firstNoteOnVel, tr.firstPressure, tr.lastPressure, tr.pressureCount,
+                 tr.pressureOutOfRange);
+        check(ok && tr.firstNoteOnVel >= 100 && tr.firstPressure >= 100,
+              "MO9d1 attack Velocity and initial Channel Pressure >= 100", detail);
+        check(tr.pressureCount >= 4 && tr.lastPressure >= 0 && tr.lastPressure < tr.firstPressure &&
+                  tr.pressureOutOfRange == 0,
+              "MO9d2 pressure decays smoothly, no out-of-range values", detail);
+    }
+}
+
 /* --- main ----------------------------------------------------------------- */
 
 int main(void)
 {
-    printf("PitchLab WP-87a MPE-Out tests (MO1..MO8)\n");
+    printf("PitchLab WP-87a MPE-Out tests (MO1..MO9)\n");
 
     test_mo1();
     test_mo2();
@@ -1502,6 +1730,11 @@ int main(void)
     test_mo8_bend_rail();
     test_mo8_pressure();
     test_mo8_cold_start();
+
+    test_mo9a_psola_zero_delay();
+    test_mo9b_vocoder_alignment();
+    test_mo9c_fixed_root_full_delay();
+    test_mo9d_fast_attack();
 
     printf("\nSUMMARY: %d failure(s)\n", g_failures);
     return g_failures ? 1 : 0;

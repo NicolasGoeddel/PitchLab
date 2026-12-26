@@ -186,6 +186,9 @@ struct PL_Instance {
     int    freezeCcTracked;
     int    freezeHoldAnyPrev;
     int    prevFreezeState;
+    /* WP-87a polish: fast asymmetric RMS envelope (3 ms attack / 30 ms
+     * release) feeding Voices (MIDI) / Voices (MPE) velocity & pressure. */
+    float midiEnvRms;
     /* WP-114b: captured source f0 + live-input pitch follow state. */
     float  freezeCapturedF0;
     float  freezeLiveLastF0;
@@ -364,6 +367,7 @@ int  pl_inst_current_osamp(PL_Instance* s);
 void pl_inst_request_engine_from_params(PL_Instance* s);
 int  pl_inst_latency_from_active(const PL_Instance* s);
 int  pl_inst_compute_latency(PL_Instance* s);
+int pl_inst_compute_midi_delay_samples(const PL_Instance* s);
 
 void pl_inst_sync_auto_target_from_params(PL_Instance* s);
 int  pl_inst_sync_needed_for_mode(int src, int ref);

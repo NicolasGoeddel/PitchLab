@@ -556,6 +556,21 @@ static void push_delay_event(PL_Instance* s, long long emitSample, const PL_Midi
         atomic_fetch_add_explicit(&s->dropped[PL_EVENT_DELAY], 1ull, memory_order_relaxed);
 }
 
+/* WP-87a polish: instantaneous block RMS for the fast MIDI velocity/pressure
+ * envelope. Non-finite values count as 0; allocation-free. */
+static float midi_env_block_rms(const float* buf, int nSamples)
+{
+    double sum = 0.0;
+    int i;
+
+    if (buf == NULL || nSamples <= 0) return 0.0f;
+    for (i = 0; i < nSamples; ++i) {
+        const float x = isfinite(buf[i]) ? buf[i] : 0.0f;
+        sum += (double)x * (double)x;
+    }
+    return (float)sqrt(sum / (double)nSamples);
+}
+
 /* Block-local context shared across instance_process_chunk() phases. */
 typedef struct {
     int doPanic;
@@ -2274,6 +2289,20 @@ if (c->midiOutMode != PL_MIDI_OUT_MODE_PITCH_DETECT && s->mpeOut != NULL && !c->
     mf.audioGated = isFixedRootMidi ? 0 : 1;
     a4 = (s->frame.a4 > 0.0f && isfinite(s->frame.a4)) ? s->frame.a4 : 440.0f;
 
+    dtSec = (s->sampleRate > 0.0) ? (float)((double)nSamples / s->sampleRate) : 0.0f;
+
+    /* WP-87a polish: fast asymmetric RMS envelope (3 ms attack / 30 ms
+     * release) so plucked E-Bass / vocal onsets reach high velocity and
+     * pressure immediately, without 41 Hz ripple on the release tail. */
+    {
+        const float blkRms = midi_env_block_rms(c->engMonoIn, nSamples);
+        const float tau = (blkRms > s->midiEnvRms) ? 0.003f : 0.030f;
+        const float alpha = (dtSec > 0.0f) ? (1.0f - expf(-dtSec / tau)) : 0.0f;
+        s->midiEnvRms += (blkRms - s->midiEnvRms) * alpha;
+        if (s->midiEnvRms < 1.0e-12f) s->midiEnvRms = 0.0f;
+        if (!isfinite(s->midiEnvRms)) s->midiEnvRms = 0.0f;
+    }
+
     freezeFrozen = (c->freezeActiveNow && c->freezeStateNow == PL_FREEZE_STATE_FROZEN &&
                     s->freezeCapturedF0 > 20.0f)
                        ? 1
@@ -2281,7 +2310,7 @@ if (c->midiOutMode != PL_MIDI_OUT_MODE_PITCH_DETECT && s->mpeOut != NULL && !c->
     if (freezeFrozen) {
         baseF0 = s->freezeCapturedF0;
         mf.voiced = 1;
-        mf.rms = (s->frame.rms > 0.25f) ? s->frame.rms : 0.25f;
+        mf.rms = (s->midiEnvRms > 0.25f) ? s->midiEnvRms : 0.25f;
     } else {
         const float confGate = pl_inst_bget(s, PL_PARAM_CONFIDENCE_GATE);
         baseF0 = (lastRes != NULL && lastRes->f0Fast > 0.0f)
@@ -2291,7 +2320,7 @@ if (c->midiOutMode != PL_MIDI_OUT_MODE_PITCH_DETECT && s->mpeOut != NULL && !c->
                      baseF0 > 0.0f)
                         ? 1
                         : 0;
-        mf.rms = (lastRes != NULL && isfinite(lastRes->rms)) ? lastRes->rms : 0.0f;
+        mf.rms = s->midiEnvRms;
     }
     /* A frozen loop holds the chord steady; its detector onsets must not
      * retrigger MPE notes. */
@@ -2335,7 +2364,6 @@ if (c->midiOutMode != PL_MIDI_OUT_MODE_PITCH_DETECT && s->mpeOut != NULL && !c->
     }
     mf.nVoices = PL_MAX_VOICES;
 
-    dtSec = (s->sampleRate > 0.0) ? (float)((double)nSamples / s->sampleRate) : 0.0f;
     {
         PL_MidiEvent mevs[128];
         int k;

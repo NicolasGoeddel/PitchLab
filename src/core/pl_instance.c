@@ -20,6 +20,49 @@ int pl_inst_compute_latency(PL_Instance* s)
     return latency;
 }
 
+/* WP-87a polish: detector-compensated MIDI delay. Detector-driven MIDI-Out
+ * paths already wait D_det before the detector reports a note; only the
+ * remaining audio latency L_audio - D_det keeps MIDI aligned with the
+ * pitch-shifted audio. Fixed Root MIDI originates at t = 0 and keeps the
+ * full L_audio. `pl_instance_latency()` itself is NOT changed. */
+int pl_inst_compute_midi_delay_samples(const PL_Instance* s)
+{
+    int audioLat;
+    int midiMode;
+    int src;
+    int ref;
+    int isFixedRootVoices;
+    int det;
+    int prof;
+    float minHz;
+    float detMs;
+    int detSamples;
+
+    if (s == NULL) return 0;
+    audioLat = pl_inst_latency_from_active(s);
+    if (audioLat <= 0 || !(s->sampleRate > 0.0)) return 0;
+
+    midiMode = pl_inst_clamp((int)(pl_inst_pget(s, PL_PARAM_MIDI_OUT_MODE) + 0.5f), 0, 2);
+    src = pl_inst_clamp((int)(pl_inst_pget(s, PL_PARAM_PITCH_SOURCE) + 0.5f), PL_SRC_FREE,
+                        PL_SRC_FIXED_STACK);
+    ref = pl_inst_clamp((int)(pl_inst_pget(s, PL_PARAM_PITCH_REFERENCE) + 0.5f), 0, 1);
+    isFixedRootVoices =
+        (midiMode != PL_MIDI_OUT_MODE_PITCH_DETECT &&
+         (src == PL_SRC_MIDI_MONO || src == PL_SRC_MIDI_POLY) && ref == PL_REF_FIXED_A4)
+            ? 1
+            : 0;
+    if (isFixedRootVoices) return audioLat;
+
+    det = (int)(pl_inst_pget(s, PL_PARAM_PITCH_DETECTOR) + 0.5f);
+    prof = (int)(pl_inst_pget(s, PL_PARAM_DETECTION_PROFILE) + 0.5f);
+    minHz = pl_inst_pget(s, PL_PARAM_PITCH_MIN_HZ);
+    detMs = pl_pitch_detect_nominal_sync_ms(det, prof, minHz);
+    detSamples = (detMs > 0.0f && isfinite(detMs))
+                     ? (int)floor((double)detMs * 0.001 * s->sampleRate + 0.5)
+                     : 0;
+    return (audioLat > detSamples) ? (audioLat - detSamples) : 0;
+}
+
 /* ------------------------------------------------------------------ */
 /*                 Parameter-Anwendung (WP-20 Teil B)                 */
 /* ------------------------------------------------------------------ */
@@ -71,6 +114,7 @@ PL_Instance* pl_instance_create(void)
     s->freezeRecLogF0Sum = 0.0f;
     s->freezeRecLogF0Weight = 0.0f;
     s->freezeFollowDetSent = 0;
+    s->midiEnvRms = 0.0f;
 
     pl_bend_init(&s->bend, 48000.0);
 
@@ -381,6 +425,7 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     s->freezeRecLogF0Sum = 0.0f;
     s->freezeRecLogF0Weight = 0.0f;
     s->freezeFollowDetSent = 0;
+    s->midiEnvRms = 0.0f;
 
     if (s->midiOut != NULL) {
         pl_midi_out_request_panic(s->midiOut);
@@ -539,9 +584,9 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     atomic_store_explicit(&s->uiSeq, uiSeq0 + 2u, memory_order_relaxed);
 
     {
-        const int lat = pl_inst_compute_latency(s);
+        (void)pl_inst_compute_latency(s);
         if (s->midiDelay != NULL)
-            pl_midi_delay_set_delay(s->midiDelay, lat);
+            pl_midi_delay_set_delay(s->midiDelay, pl_inst_compute_midi_delay_samples(s));
     }
 
     atomic_store_explicit(&s->prepared, 1, memory_order_release);
@@ -565,6 +610,7 @@ void pl_instance_release(PL_Instance* s)
 
 void pl_instance_service(PL_Instance* s)
 {
+    int prevLat;
     int lat;
     if (s == NULL)
         return;
@@ -580,18 +626,20 @@ void pl_instance_service(PL_Instance* s)
     if (s->polySwap != NULL)
         pl_poly_swap_collect_garbage(s->polySwap);
 
-    /* 2. Latenz aus der AKTIVEN Konfiguration; MIDI-Delay angleichen und
-     *    bei Aenderung eine Panik anfordern (Noten duerfen nicht mit alter
-     *    Latenz haengen bleiben). Der Dry-Tap der Poly-Engine folgt dem
-     *    Swap selbst; ein separater Codec-/Mix-Abgleich entfaellt. */
+    /* 2. Latenz aus der AKTIVEN Konfiguration; MIDI-Delay angleichen. Der
+     *    Dry-Tap der Poly-Engine folgt dem Swap selbst; ein separater Codec-/
+     *    Mix-Abgleich entfaellt. Eine Panik wird nur bei geaenderter
+     *    AUDIO-Latenz angefordert (Engine-/FFT-Wechsel); reine Detektor-/
+     *    Profil-/Modus-Aenderungen remappen die Warteschlange in
+     *    pl_midi_delay_apply_pending() ohne laufende Noten zu beenden. */
+    prevLat = atomic_load_explicit(&s->uiLatency, memory_order_relaxed);
     lat = pl_inst_compute_latency(s);
 
     if (s->midiDelay != NULL) {
-        if (lat != pl_midi_delay_get_delay(s->midiDelay)) {
-            pl_midi_delay_set_delay(s->midiDelay, lat);
-            if (s->midiOut != NULL)
-                pl_midi_out_request_panic(s->midiOut);
-        }
+        const int midiDelaySmp = pl_inst_compute_midi_delay_samples(s);
+        if (midiDelaySmp != pl_midi_delay_get_delay(s->midiDelay))
+            pl_midi_delay_set_delay(s->midiDelay, midiDelaySmp);
+        if (lat != prevLat && s->midiOut != NULL) pl_midi_out_request_panic(s->midiOut);
     }
 }
 

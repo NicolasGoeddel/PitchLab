@@ -617,8 +617,17 @@ static int process_mpe_mode(PL_MpeOut* m, const PL_MpeFrame* frame, float dtSec,
             /* Brand-new notes require an open audio gate, never merely the
              * hangover hold window. */
             if (!gateActive || !snap_wants_sound(&snap, 1)) continue;
-            desired = resolve_desired_note(slot, &snap, dtSec);
-            if (desired < 0) continue;
+            /* WP-87a polish: zero extra confirmation wait in Voices (MPE).
+             * The detector already validated voiced + confidence and Pitch
+             * Bend tracks continuously from the first frame. */
+            if (snap.targetNote >= 0 && snap.targetNote <= 127) {
+                desired = snap.targetNote;
+            } else {
+                if (!(isfinite(snap.continuousMidi) && snap.continuousMidi >= 0.0f &&
+                      snap.continuousMidi <= 127.0f))
+                    continue;
+                desired = mpe_round_note(snap.continuousMidi);
+            }
             if (n + 4 > maxOut) continue; /* Bend + CC74 + NoteOn + Pressure */
             if (m->voiceCh[v] == 0) {
                 ch = mpe_lower_allocate_channel(m, v);
