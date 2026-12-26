@@ -68,8 +68,10 @@ struct PL_MpeOut {
     PL_ATOMIC_FLOAT velocityCeilingDb;
     PL_ATOMIC_INT activeVoices;
     PL_ATOMIC_INT clippedVoices;
+    PL_ATOMIC_INT polyExpr16;
 
     int currentMode; /* 0 = none, 1 = Voices MIDI, 2 = Voices MPE */
+    int prevExpr16;
     int mpeZoneActive;
     int sentBendRange;
     int voiceCh[PL_MPE_MAX_VOICES]; /* 0 = unassigned, 2..16 = member channel */
@@ -99,6 +101,7 @@ static void runtime_reset(PL_MpeOut* m)
     int i;
 
     m->currentMode = 0;
+    m->prevExpr16 = (PL_ATOMIC_LOAD_RLX(&m->polyExpr16) != 0) ? 1 : 0;
     m->mpeZoneActive = 0;
     m->sentBendRange = 0;
     for (i = 0; i < PL_MPE_MAX_VOICES; ++i)
@@ -124,6 +127,7 @@ PL_MpeOut* pl_mpe_out_create(void)
     PL_ATOMIC_STORE_RLX(&m->bendRange, PL_MPE_BEND_RANGE_DEF);
     PL_ATOMIC_STORE_RLX(&m->velocityFloorDb, PL_MPE_VEL_FLOOR_DB_DEF);
     PL_ATOMIC_STORE_RLX(&m->velocityCeilingDb, PL_MPE_VEL_CEIL_DB_DEF);
+    PL_ATOMIC_STORE_RLX(&m->polyExpr16, 0);
     runtime_reset(m);
     return m;
 }
@@ -167,6 +171,18 @@ void pl_mpe_out_set_velocity_ceiling_db(PL_MpeOut* mpe, float db)
     if (db < PL_MPE_VEL_CEIL_MIN) db = PL_MPE_VEL_CEIL_MIN;
     if (db > PL_MPE_VEL_CEIL_MAX) db = PL_MPE_VEL_CEIL_MAX;
     PL_ATOMIC_STORE_RLX(&mpe->velocityCeilingDb, db);
+}
+
+void pl_mpe_out_set_poly_expr_16(PL_MpeOut* mpe, int enable)
+{
+    if (mpe == NULL) return;
+    PL_ATOMIC_STORE_RLX(&mpe->polyExpr16, enable ? 1 : 0);
+}
+
+int pl_mpe_out_get_poly_expr_16(const PL_MpeOut* mpe)
+{
+    if (mpe == NULL) return 0;
+    return (PL_ATOMIC_LOAD_RLX(&mpe->polyExpr16) != 0) ? 1 : 0;
 }
 
 int pl_mpe_out_active_voice_count(const PL_MpeOut* mpe)
@@ -461,8 +477,7 @@ static void teardown_mpe_zone(PL_MpeOut* m, PL_MidiEvent* out, int* n, int maxOu
 
     for (v = 0; v < PL_MPE_MAX_VOICES; ++v) {
         const int ch = m->voiceCh[v];
-        if (m->slot[v].activeNote >= 0 && ch >= PL_MPE_LOWER_FIRST_CH &&
-            ch <= PL_MPE_LOWER_LAST_CH) {
+        if (m->slot[v].activeNote >= 0 && ch >= 1 && ch <= PL_MPE_LOWER_LAST_CH) {
             if (!emit_note_off(out, n, maxOut, ch, m->slot[v].activeNote))
                 continue; /* keep ownership; retried when budget allows */
             if (m->slot[v].lastBend14 != PL_MPE_BEND_CENTER)
@@ -505,8 +520,7 @@ static int emit_deactivate(PL_MpeOut* m, PL_MidiEvent* out, int maxOut)
     /* MPE member notes + bend center + MCM disable. */
     for (v = 0; v < PL_MPE_MAX_VOICES; ++v) {
         const int ch = m->voiceCh[v];
-        if (m->slot[v].activeNote >= 0 && ch >= PL_MPE_LOWER_FIRST_CH &&
-            ch <= PL_MPE_LOWER_LAST_CH) {
+        if (m->slot[v].activeNote >= 0 && ch >= 1 && ch <= PL_MPE_LOWER_LAST_CH) {
             if (emit_note_off(out, &n, maxOut, ch, m->slot[v].activeNote)) {
                 if (m->slot[v].lastBend14 != PL_MPE_BEND_CENTER)
                     (void)emit_bend(out, &n, maxOut, ch, PL_MPE_BEND_CENTER);
@@ -528,17 +542,17 @@ static int emit_deactivate(PL_MpeOut* m, PL_MidiEvent* out, int maxOut)
 
 /* --- Mode A: MPE Lower Zone ----------------------------------------------- */
 
-static int mpe_lower_allocate_channel(PL_MpeOut* m, int v)
+static int mpe_allocate_channel(PL_MpeOut* m, int v, int firstCh, int lastCh)
 {
-    int pref = (v < PL_MPE_LOWER_MAX_VOICES) ? (PL_MPE_LOWER_FIRST_CH + v) : 0;
+    int pref = (v < PL_MPE_MAX_VOICES) ? (firstCh + v) : 0;
     int c;
 
-    if (pref >= PL_MPE_LOWER_FIRST_CH && pref <= PL_MPE_LOWER_LAST_CH && m->chOwner[pref] < 0) {
+    if (pref >= firstCh && pref <= lastCh && m->chOwner[pref] < 0) {
         m->voiceCh[v] = pref;
         m->chOwner[pref] = v;
         return pref;
     }
-    for (c = PL_MPE_LOWER_FIRST_CH; c <= PL_MPE_LOWER_LAST_CH; ++c) {
+    for (c = firstCh; c <= lastCh; ++c) {
         if (m->chOwner[c] < 0) {
             m->voiceCh[v] = c;
             m->chOwner[c] = v;
@@ -553,12 +567,20 @@ static int process_mpe_mode(PL_MpeOut* m, const PL_MpeFrame* frame, float dtSec,
 {
     int n = 0;
     int bendRange = PL_ATOMIC_LOAD_RLX(&m->bendRange);
+    const int expr16 = (PL_ATOMIC_LOAD_RLX(&m->polyExpr16) != 0) ? 1 : 0;
+    const int firstCh = expr16 ? 1 : PL_MPE_LOWER_FIRST_CH;
+    const int lastCh = PL_MPE_LOWER_LAST_CH;
     int clippedNow = 0;
     int activeNow = 0;
     int v;
 
-    /* 1. Zone & RPN handshake. */
-    if (!m->mpeZoneActive) {
+    /* 1. Zone & RPN handshake. Native poly-expression hosts (e.g. CLAP)
+     * translate channels 1..16 into note_id expressions and need no MPE
+     * Lower-Zone MCM/RPN CCs. */
+    if (expr16) {
+        m->mpeZoneActive = 0;
+        m->sentBendRange = bendRange;
+    } else if (!m->mpeZoneActive) {
         if (n + 11 > maxOut) return n; /* wait for a block with enough event budget */
         emit_mcm_enable(out, &n, maxOut);
         emit_rpn0_bend_range(out, &n, maxOut, bendRange);
@@ -584,7 +606,7 @@ static int process_mpe_mode(PL_MpeOut* m, const PL_MpeFrame* frame, float dtSec,
         if (snap_wants_sound(&snap, holdOpen)) continue;
 
         ch = m->voiceCh[v];
-        if (ch < PL_MPE_LOWER_FIRST_CH || ch > PL_MPE_LOWER_LAST_CH) {
+        if (ch < firstCh || ch > lastCh) {
             slot_reset(&m->slot[v]);
             m->voiceCh[v] = 0;
             continue;
@@ -630,7 +652,7 @@ static int process_mpe_mode(PL_MpeOut* m, const PL_MpeFrame* frame, float dtSec,
             }
             if (n + 4 > maxOut) continue; /* Bend + CC74 + NoteOn + Pressure */
             if (m->voiceCh[v] == 0) {
-                ch = mpe_lower_allocate_channel(m, v);
+                ch = mpe_allocate_channel(m, v, firstCh, lastCh);
                 if (ch == 0) {
                     clippedNow++;
                     continue;
@@ -660,7 +682,7 @@ static int process_mpe_mode(PL_MpeOut* m, const PL_MpeFrame* frame, float dtSec,
 
         if (!snap_wants_sound(&snap, holdOpen)) continue;
         ch = m->voiceCh[v];
-        if (ch < PL_MPE_LOWER_FIRST_CH || ch > PL_MPE_LOWER_LAST_CH) {
+        if (ch < firstCh || ch > lastCh) {
             /* Defensive: an active note without a member channel cannot be
              * continued; release the bookkeeping without events. */
             slot_reset(slot);
@@ -879,6 +901,17 @@ int pl_mpe_out_process(PL_MpeOut* mpe, const PL_MpeFrame* frame, float dtSec, PL
             teardown_midi_notes(mpe, out, &nPre, maxOut);
         runtime_reset(mpe);
         mpe->currentMode = mode;
+    }
+
+    /* Dynamic host-capability switch (e.g. CLAP bridge attaching): release
+     * open notes before changing channel layout. */
+    {
+        const int expr16Now = (PL_ATOMIC_LOAD_RLX(&mpe->polyExpr16) != 0) ? 1 : 0;
+        if (expr16Now != mpe->prevExpr16) {
+            if (mode == PL_MIDI_OUT_MODE_VOICES_MPE || mpe->mpeZoneActive)
+                teardown_mpe_zone(mpe, out, &nPre, maxOut, mpe->mpeZoneActive);
+            mpe->prevExpr16 = expr16Now;
+        }
     }
 
     update_audio_gate(mpe, frame, dtSec, &gateActive, &holdOpen);

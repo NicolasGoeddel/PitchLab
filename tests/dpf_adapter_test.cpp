@@ -16,6 +16,7 @@
 #include <thread>
 #include <vector>
 
+#include "DpfClapNoteExprTranslator.hpp"
 #include "DpfX11ResizeHelper.hpp"
 #include "PitchLabDpfPlugin.hpp"
 #include "pl_chord_detect.h"
@@ -3137,11 +3138,258 @@ void testDpf22MpeOut()
     check(!noteOnOtherChannel, "DPF22k: no Note-On outside member channels 2..5 (Ch 1 is master)");
 }
 
+// ---------------------------------------------------------------------------
+// DPF23 - CLAP Note Expression translator (WP-87a)
+// ---------------------------------------------------------------------------
+
+struct ClapCapEv
+{
+    uint16_t type;
+    int32_t expressionId;
+    int32_t noteId;
+    int16_t channel;
+    int16_t key;
+    double value;
+};
+
+struct ClapCapCtx
+{
+    ClapCapEv evs[512];
+    int count = 0;
+};
+
+bool CLAP_ABI clapCapEmit(void* ctx, const clap_event_header_t* ev)
+{
+    ClapCapCtx* const c = static_cast<ClapCapCtx*>(ctx);
+    if (c == nullptr || ev == nullptr || c->count >= 512) return false;
+    ClapCapEv& out = c->evs[c->count++];
+    std::memset(&out, 0, sizeof(out));
+    out.type = ev->type;
+    if (ev->type == CLAP_EVENT_NOTE_ON || ev->type == CLAP_EVENT_NOTE_OFF) {
+        const clap_event_note_t* const n = reinterpret_cast<const clap_event_note_t*>(ev);
+        out.noteId = n->note_id;
+        out.channel = n->channel;
+        out.key = n->key;
+        out.value = n->velocity;
+    }
+    else if (ev->type == CLAP_EVENT_NOTE_EXPRESSION) {
+        const clap_event_note_expression_t* const x =
+            reinterpret_cast<const clap_event_note_expression_t*>(ev);
+        out.expressionId = x->expression_id;
+        out.noteId = x->note_id;
+        out.channel = x->channel;
+        out.key = x->key;
+        out.value = x->value;
+    }
+    else {
+        out.expressionId = -999;
+    }
+    return true;
+}
+
+void clapFeed(pldpf::ClapNoteExprTranslator& tr, uint32_t frame, uint8_t b0, uint8_t b1, uint8_t b2,
+              int mode, int monoRange, int mpeRange, ClapCapCtx& cap)
+{
+    const uint8_t data[3] = {b0, b1, b2};
+    tr.processMidiOut(frame, data, 3u, mode, monoRange, mpeRange, &clapCapEmit, &cap);
+}
+
+bool clapNear(double a, double b, double tol)
+{
+    return std::fabs(a - b) <= tol;
+}
+
+void testDpf23ClapNoteExpr()
+{
+    std::printf("DPF23 - CLAP Note Expression Translator (WP-87a)\n");
+    {
+        pldpf::ClapNoteExprTranslator tr;
+        ClapCapCtx cap;
+        const uint32_t bend14 = 10240u; /* +12 st at bend range 48 */
+        int ch, i;
+        bool orderOk = true;
+        bool distinctOk = true;
+        bool noRawMidi = true;
+        int32_t seenIds[16];
+        std::memset(seenIds, 0, sizeof(seenIds));
+
+        for (ch = 0; ch < 16; ++ch) {
+            /* RPN / MCM noise must never leak into native CLAP output. */
+            clapFeed(tr, 0, 0xB0, 101, 0, 2, 24, 48, cap);
+            clapFeed(tr, 0, 0xB0, 100, 6, 2, 24, 48, cap);
+            clapFeed(tr, 0, 0xB0, 6, 15, 2, 24, 48, cap);
+            clapFeed(tr, 0, 0xB0, 38, 0, 2, 24, 48, cap);
+            clapFeed(tr, 0, static_cast<uint8_t>(0xE0 | ch), static_cast<uint8_t>(bend14 & 0x7Fu),
+                     static_cast<uint8_t>((bend14 >> 7) & 0x7Fu), 2, 24, 48, cap);
+            clapFeed(tr, 0, static_cast<uint8_t>(0xB0 | ch), 74, 127, 2, 24, 48, cap);
+            clapFeed(tr, 0, static_cast<uint8_t>(0x90 | ch), static_cast<uint8_t>(48 + ch), 100, 2,
+                     24, 48, cap);
+            clapFeed(tr, 0, static_cast<uint8_t>(0xD0 | ch), 100, 0, 2, 24, 48, cap);
+        }
+        for (i = 0; i < cap.count; ++i) {
+            if (cap.evs[i].type != CLAP_EVENT_NOTE_ON &&
+                cap.evs[i].type != CLAP_EVENT_NOTE_EXPRESSION)
+                noRawMidi = false;
+        }
+        for (ch = 0; ch < 16; ++ch) {
+            const int base = ch * 4;
+            if (base + 3 >= cap.count) {
+                orderOk = false;
+                break;
+            }
+            const ClapCapEv& on = cap.evs[base];
+            const ClapCapEv& tune = cap.evs[base + 1];
+            const ClapCapEv& bright = cap.evs[base + 2];
+            const ClapCapEv& press = cap.evs[base + 3];
+            const int32_t nid = on.noteId;
+            if (on.type != CLAP_EVENT_NOTE_ON || on.channel != ch || on.key != 48 + ch ||
+                !clapNear(on.value, 100.0 / 127.0, 1e-6))
+                orderOk = false;
+            if (tune.type != CLAP_EVENT_NOTE_EXPRESSION ||
+                tune.expressionId != CLAP_NOTE_EXPRESSION_TUNING || tune.noteId != nid ||
+                tune.channel != ch || tune.key != 48 + ch || !clapNear(tune.value, 12.0, 0.02))
+                orderOk = false;
+            if (bright.type != CLAP_EVENT_NOTE_EXPRESSION ||
+                bright.expressionId != CLAP_NOTE_EXPRESSION_BRIGHTNESS || bright.noteId != nid ||
+                bright.channel != ch || !clapNear(bright.value, 1.0, 1e-6))
+                orderOk = false;
+            if (press.type != CLAP_EVENT_NOTE_EXPRESSION ||
+                press.expressionId != CLAP_NOTE_EXPRESSION_PRESSURE || press.noteId != nid ||
+                press.channel != ch || !clapNear(press.value, 100.0 / 127.0, 1e-6))
+                orderOk = false;
+            for (int k = 0; k < ch; ++k)
+                if (seenIds[k] == nid) distinctOk = false;
+            seenIds[ch] = nid;
+        }
+        check(
+            cap.count == 64 && orderOk && distinctOk && noRawMidi && tr.activeNoteCount() == 16,
+            "DPF23a 16-voice MPE -> NOTE_ON -> TUNING -> BRIGHTNESS -> PRESSURE, no RPN/raw MIDI");
+    }
+    {
+        pldpf::ClapNoteExprTranslator tr;
+        ClapCapCtx cap;
+        int i;
+        int32_t nid;
+        int32_t tuneNoteId = -1;
+        double tuneVal = -999.0;
+        double pressFirst = -1.0;
+        double pressLast = -1.0;
+        int pressCount = 0;
+        clapFeed(tr, 0, 0x90, 60, 100, 2, 24, 48, cap);
+        nid = (cap.count > 0) ? cap.evs[0].noteId : -1;
+        clapFeed(tr, 0, 0xB0, 74, 64, 2, 24, 48, cap);
+        clapFeed(tr, 0, 0xD0, 127, 0, 2, 24, 48, cap);
+        clapFeed(tr, 8, 0xE0, static_cast<uint8_t>(10240u & 0x7Fu),
+                 static_cast<uint8_t>((10240u >> 7) & 0x7Fu), 2, 24, 48, cap);
+        clapFeed(tr, 16, 0xD0, 0, 0, 2, 24, 48, cap);
+        for (i = 0; i < cap.count; ++i) {
+            if (cap.evs[i].type == CLAP_EVENT_NOTE_EXPRESSION &&
+                cap.evs[i].expressionId == CLAP_NOTE_EXPRESSION_TUNING)
+            {
+                tuneVal = cap.evs[i].value;
+                tuneNoteId = cap.evs[i].noteId;
+            }
+            if (cap.evs[i].type == CLAP_EVENT_NOTE_EXPRESSION &&
+                cap.evs[i].expressionId == CLAP_NOTE_EXPRESSION_PRESSURE)
+            {
+                if (pressCount == 0) pressFirst = cap.evs[i].value;
+                pressLast = cap.evs[i].value;
+                ++pressCount;
+            }
+        }
+        check(nid >= 0 && tuneNoteId == nid && clapNear(tuneVal, 12.0, 0.02) && pressCount >= 2 &&
+                  clapNear(pressFirst, 1.0, 1e-6) && clapNear(pressLast, 0.0, 1e-6),
+              "DPF23b sustained TUNING +12.0 st and PRESSURE 1.0 -> 0.0 target note_id");
+    }
+    {
+        pldpf::ClapNoteExprTranslator tr;
+        ClapCapCtx cap;
+        int32_t id0, id1;
+        int i;
+        bool offOk = true;
+
+        clapFeed(tr, 0, 0x90, 60, 100, 2, 24, 48, cap);
+        clapFeed(tr, 0, 0x91, 64, 90, 2, 24, 48, cap);
+        id0 = cap.evs[0].noteId;
+        id1 = cap.evs[1].noteId;
+        check(tr.activeNoteCount() == 2, "DPF23c0 two active MPE notes");
+
+        cap.count = 0;
+        clapFeed(tr, 0, 0x80, 60, 0, 2, 24, 48, cap);
+        check(cap.count == 1 && cap.evs[0].type == CLAP_EVENT_NOTE_OFF &&
+                  cap.evs[0].noteId == id0 && cap.evs[0].key == 60 && tr.activeNoteCount() == 1,
+              "DPF23c1 Note-Off closes matching note_id");
+
+        cap.count = 0;
+        clapFeed(tr, 0, 0xB1, 123, 0, 2, 24, 48, cap);
+        check(cap.count == 1 && cap.evs[0].type == CLAP_EVENT_NOTE_OFF &&
+                  cap.evs[0].noteId == id1 && cap.evs[0].key == 64 && tr.activeNoteCount() == 0,
+              "DPF23c2 CC123 closes remaining channel note");
+
+        tr.reset();
+        cap.count = 0;
+        clapFeed(tr, 0, 0x90, 60, 100, 1, 24, 48, cap);
+        clapFeed(tr, 0, 0x90, 64, 100, 1, 24, 48, cap);
+        id0 = cap.evs[0].noteId;
+        id1 = cap.evs[1].noteId;
+        cap.count = 0;
+        clapFeed(tr, 0, 0xB0, 120, 0, 1, 24, 48, cap);
+        for (i = 0; i < cap.count; ++i) {
+            if (cap.evs[i].type != CLAP_EVENT_NOTE_OFF ||
+                (cap.evs[i].noteId != id0 && cap.evs[i].noteId != id1))
+                offOk = false;
+        }
+        check(cap.count == 2 && offOk && tr.activeNoteCount() == 0,
+              "DPF23c3 CC120 All-Sound-Off closes poly key notes");
+    }
+    {
+        pldpf::ClapNoteExprTranslator tr;
+        ClapCapCtx cap;
+        int32_t ids[16];
+        int key, i;
+        bool onOk = true, offOk = true, distinctOk = true;
+        std::memset(ids, 0, sizeof(ids));
+
+        for (key = 0; key < 16; ++key)
+            clapFeed(tr, 0, 0x90, static_cast<uint8_t>(40 + key), 100, 1, 24, 48, cap);
+        for (key = 0; key < 16; ++key) {
+            if (key >= cap.count || cap.evs[key].type != CLAP_EVENT_NOTE_ON ||
+                cap.evs[key].channel != 0 || cap.evs[key].key != 40 + key)
+                onOk = false;
+            else
+                ids[key] = cap.evs[key].noteId;
+            for (i = 0; i < key; ++i)
+                if (ids[i] == ids[key]) distinctOk = false;
+        }
+        check(cap.count == 16 && onOk && distinctOk && tr.activeNoteCount() == 16,
+              "DPF23d1 Voices (MIDI) 16 notes get 16 distinct note_ids on Ch 0");
+
+        cap.count = 0;
+        clapFeed(tr, 0, 0x90, 40, 90, 1, 24, 48, cap);
+        check(cap.count == 2 && cap.evs[0].type == CLAP_EVENT_NOTE_OFF &&
+                  cap.evs[0].noteId == ids[0] && cap.evs[1].type == CLAP_EVENT_NOTE_ON &&
+                  cap.evs[1].noteId != ids[0] && cap.evs[1].key == 40 && tr.activeNoteCount() == 16,
+              "DPF23d2 same-key retrigger pairs Note-Off -> Note-On");
+        if (cap.count == 2) ids[0] = cap.evs[1].noteId;
+
+        cap.count = 0;
+        for (key = 0; key < 16; ++key)
+            clapFeed(tr, 0, 0x80, static_cast<uint8_t>(40 + key), 0, 1, 24, 48, cap);
+        for (key = 0; key < 16; ++key) {
+            if (key >= cap.count || cap.evs[key].type != CLAP_EVENT_NOTE_OFF ||
+                cap.evs[key].noteId != ids[key] || cap.evs[key].key != 40 + key)
+                offOk = false;
+        }
+        check(cap.count == 16 && offOk && tr.activeNoteCount() == 0,
+              "DPF23d3 16 matching Note-Offs close by key 1:1");
+    }
+}
+
 } // namespace
 
 int main()
 {
-    std::printf("PitchLab DPF-Adapter-Tests (DPF1..DPF22)\n\n");
+    std::printf("PitchLab DPF-Adapter-Tests (DPF1..DPF23)\n\n");
 
     setDefaultsForConstruction();
 
@@ -3168,6 +3416,7 @@ int main()
     testDpf20OfflineBounce();
     testDpf21X11ResizePolicy();
     testDpf22MpeOut();
+    testDpf23ClapNoteExpr();
 
     std::printf("\n%s (%d Fehler)\n", (g_failures == 0) ? "ALLE TESTS BESTANDEN" : "FEHLER",
                 g_failures);

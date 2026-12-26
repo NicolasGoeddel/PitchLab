@@ -1,5 +1,5 @@
 /*
- * PitchLab - WP-87a Multi-Voice MIDI-Out & MPE-Out tests (MO1..MO7).
+ * PitchLab - WP-87a Multi-Voice MIDI-Out & MPE-Out tests (MO1..MO10).
  *
  * Pure C11, deterministic, synthetic, RT-Guard verified:
  *   MO1 Legacy bit-identity (Pitch Detect default = explicit 0)
@@ -13,6 +13,7 @@
  *       continuous Channel Pressure, cold-start silence
  *   MO9 Latency alignment (PSOLA 0-delay, Vocoder L-D, Fixed Root full L)
  *       and fast-attack Velocity/Channel Pressure envelope
+ *   MO10 Native poly-expression 16-voice mode (Ch 1..16, no MCM/RPN)
  */
 
 #include "pl_instance.h"
@@ -1703,11 +1704,153 @@ static void test_mo9d_fast_attack(void)
     }
 }
 
+/* --- MO10: Native poly-expression 16-voice capability -------------------- */
+
+static void test_mo10_poly_expr_16(void)
+{
+    PL_MpeOut* m = pl_mpe_out_create();
+    PL_MpeFrame f;
+    PL_MidiEvent ev[256];
+    int v, i, n;
+    int noteOns = 0, noteOffs = 0, cc74 = 0, rpn = 0;
+    unsigned int onMask = 0u, offMask = 0u;
+
+    printf("\n[MO10a] PL_MpeOut poly_expr_16: 16 voices on Ch 1..16\n");
+    check(m != NULL, "MO10 create", "pl_mpe_out_create failed");
+    if (m == NULL) return;
+
+    pl_mpe_out_reset(m);
+    pl_mpe_out_set_poly_expr_16(m, 1);
+    check(pl_mpe_out_get_poly_expr_16(m) == 1, "MO10a0 flag getter", "poly_expr_16 == 1");
+    frame_default(&f, PL_MIDI_OUT_MODE_VOICES_MPE, 0);
+    f.nVoices = 16;
+    for (v = 0; v < 16; ++v)
+        voice_set(&f, v, 1, 40 + v, (float)(40 + v), 0.0f);
+    n = pl_mpe_out_process(m, &f, MO_DT, ev, 256);
+    for (i = 0; i < n; ++i) {
+        const PL_MidiEvent* e = &ev[i];
+        if (e->type == PL_MIDI_NOTE_ON && e->velocity > 0) {
+            ++noteOns;
+            if (e->channel >= 1 && e->channel <= 16) onMask |= (1u << e->channel);
+        } else if (e->type == PL_MIDI_CC) {
+            if (e->note == 74) ++cc74;
+            if (e->note == 101 || e->note == 100 || e->note == 6 || e->note == 38) ++rpn;
+        }
+    }
+    {
+        char detail[160];
+        snprintf(detail, sizeof(detail),
+                 "noteOn=%d onMask=0x%X cc74=%d rpn=%d active=%d clipped=%d", noteOns, onMask, cc74,
+                 rpn, pl_mpe_out_active_voice_count(m), pl_mpe_out_clipped_voice_count(m));
+        check(noteOns == 16 && onMask == 0x1FFFEu && cc74 == 16 && rpn == 0 &&
+                  pl_mpe_out_active_voice_count(m) == 16 && pl_mpe_out_clipped_voice_count(m) == 0,
+              "MO10a 16 voices on Ch 1..16, no MCM/RPN, 0 clipped", detail);
+    }
+
+    for (v = 0; v < 16; ++v)
+        f.voice[v].active = 0;
+    n = pl_mpe_out_process(m, &f, MO_DT, ev, 256);
+    for (i = 0; i < n; ++i) {
+        if (ev[i].type == PL_MIDI_NOTE_OFF) {
+            ++noteOffs;
+            if (ev[i].channel >= 1 && ev[i].channel <= 16) offMask |= (1u << ev[i].channel);
+        }
+    }
+    {
+        char detail[128];
+        snprintf(detail, sizeof(detail), "noteOff=%d offMask=0x%X active=%d", noteOffs, offMask,
+                 pl_mpe_out_active_voice_count(m));
+        check(noteOffs == 16 && offMask == 0x1FFFEu && pl_mpe_out_active_voice_count(m) == 0 &&
+                  pl_mpe_out_clipped_voice_count(m) == 0,
+              "MO10b release all 16 emits 16 Note-Offs incl. Ch 1", detail);
+    }
+    pl_mpe_out_destroy(&m);
+}
+
+static void test_mo10_instance_choir(void)
+{
+    PL_ParamBlock pb;
+    PL_Instance* inst;
+    float inBuf[MO_BLK], outBuf[MO_BLK];
+    PL_MidiOutEvent evs[PL_INSTANCE_MAX_OUT_EVENTS];
+    double phase = 0.0;
+    int k, pos = 0;
+    const int total = (int)(1.8 * (double)MO_SR);
+    PL_UiState ui;
+    int noteOns[17] = {0};
+    int mcmCount = 0;
+    unsigned int noteChMask = 0u;
+
+    printf("\n[MO10c] PL_Instance 16-voice Custom Choir (poly-expr 16)\n");
+    init_param_block(&pb);
+    pb.value[PL_PARAM_ENGINE_MOTOR] = 3.0f;
+    pb.value[PL_PARAM_PITCH_SOURCE] = 4.0f;
+    pb.value[PL_PARAM_HARMONY_KEY] = 0.0f;
+    pb.value[PL_PARAM_HARMONY_SCALE] = 0.0f;
+    pb.value[PL_PARAM_HARMONY_VOICING] = 15.0f;
+    pb.value[PL_PARAM_HARMONY_TRACK] = 100.0f;
+    pb.value[PL_PARAM_MAX_VOICES] = 16.0f;
+    pb.value[PL_PARAM_DRY_WET] = 100.0f;
+    pb.value[PL_PARAM_MIDI_OUT_ENABLED] = 1.0f;
+    pb.value[PL_PARAM_MIDI_OUT_MODE] = 2.0f;
+    pb.value[PL_PARAM_MPE_OUT_BEND_RANGE] = 48.0f;
+    for (k = 0; k < 16; ++k)
+        pb.value[pl_params_harmony_slot_id(k)] = (float)(1 + (k % 5));
+
+    inst = pl_instance_create();
+    if (inst == NULL) {
+        check(0, "MO10c create", "pl_instance_create failed");
+        return;
+    }
+    pl_instance_set_midi_out_poly_expr_16(inst, 1);
+    pl_instance_prepare(inst, (double)MO_SR, MO_BLK, 1, 1, &pb);
+    pl_instance_service(inst);
+    pl_instance_service(inst);
+
+    pl_rt_guard_reset();
+    pl_rt_guard_enter("mo10 instance");
+    while (pos + MO_BLK <= total) {
+        int nEv, i;
+        fill_sine(inBuf, MO_BLK, 440.0, 0.30f, &phase);
+        nEv = run_instance_block(inst, &pb, inBuf, outBuf, MO_BLK, evs, PL_INSTANCE_MAX_OUT_EVENTS);
+        for (i = 0; i < nEv; ++i) {
+            const PL_MidiEvent* e = &evs[i].event;
+            if (e->type == PL_MIDI_NOTE_ON && e->velocity > 0) {
+                if (e->channel >= 1 && e->channel <= 16) {
+                    ++noteOns[e->channel];
+                    noteChMask |= (1u << e->channel);
+                }
+            } else if (e->type == PL_MIDI_CC) {
+                if (e->channel == 1 && e->note == 6 && e->velocity == 15) ++mcmCount;
+            }
+        }
+        pos += MO_BLK;
+    }
+    pl_rt_guard_exit();
+    pl_instance_get_ui(inst, &ui);
+    {
+        char detail[192];
+        int totalOn = 0;
+        for (k = 1; k <= 16; ++k)
+            totalOn += noteOns[k];
+        snprintf(detail, sizeof(detail),
+                 "active=%d clipped=%d mask=0x%X totalOn=%d mcm=%d rtViol=%d drops=%d",
+                 ui.midiOutActiveVoices, ui.midiOutClippedVoices, noteChMask, totalOn, mcmCount,
+                 pl_rt_guard_violation_count(), instance_dropped_total(inst));
+        check(ui.midiOutActiveVoices == 16 && ui.midiOutClippedVoices == 0 &&
+                  noteChMask == 0x1FFFEu && totalOn >= 16 && mcmCount == 0 &&
+                  pl_rt_guard_violation_count() == 0 && pl_rt_guard_lock_count() == 0 &&
+                  !instance_dropped_total(inst),
+              "MO10c 16 voices active on Ch 1..16, 0 clipped, no MCM, RT-safe", detail);
+    }
+    pl_instance_destroy(&inst);
+}
+
 /* --- main ----------------------------------------------------------------- */
 
 int main(void)
 {
-    printf("PitchLab WP-87a MPE-Out tests (MO1..MO9)\n");
+    printf("PitchLab WP-87a MPE-Out tests (MO1..MO10)\n");
 
     test_mo1();
     test_mo2();
@@ -1735,6 +1878,9 @@ int main(void)
     test_mo9b_vocoder_alignment();
     test_mo9c_fixed_root_full_delay();
     test_mo9d_fast_attack();
+
+    test_mo10_poly_expr_16();
+    test_mo10_instance_choir();
 
     printf("\nSUMMARY: %d failure(s)\n", g_failures);
     return g_failures ? 1 : 0;

@@ -11,6 +11,36 @@
 #include <cstdlib>
 #include <cstring>
 
+namespace pldpf {
+namespace {
+std::mutex g_clapBridgeMutex;
+bool g_clapBridgeCapturing = false;
+DISTRHO_NAMESPACE::PitchLabDpfPlugin* g_clapBridgeCaptured = nullptr;
+} // namespace
+
+void clapBridgeBeginCreate() noexcept
+{
+    std::lock_guard<std::mutex> lock(g_clapBridgeMutex);
+    g_clapBridgeCapturing = true;
+    g_clapBridgeCaptured = nullptr;
+}
+
+DISTRHO_NAMESPACE::PitchLabDpfPlugin* clapBridgeEndCreate() noexcept
+{
+    std::lock_guard<std::mutex> lock(g_clapBridgeMutex);
+    g_clapBridgeCapturing = false;
+    DISTRHO_NAMESPACE::PitchLabDpfPlugin* const plugin = g_clapBridgeCaptured;
+    g_clapBridgeCaptured = nullptr;
+    return plugin;
+}
+
+void clapBridgeRecordCreate(DISTRHO_NAMESPACE::PitchLabDpfPlugin* plugin) noexcept
+{
+    std::lock_guard<std::mutex> lock(g_clapBridgeMutex);
+    if (g_clapBridgeCapturing) g_clapBridgeCaptured = plugin;
+}
+} // namespace pldpf
+
 START_NAMESPACE_DISTRHO
 
 // ---------------------------------------------------------------------------
@@ -224,6 +254,17 @@ void PitchLabDpfPlugin::uiClearFreeze() noexcept
 {
     if (instance != nullptr)
         pl_instance_freeze_ui_clear(instance);
+}
+
+void PitchLabDpfPlugin::setClapNativePolyExpr(bool enable) noexcept
+{
+    clapNativePolyExpr_.store(enable, std::memory_order_release);
+    if (instance != nullptr) pl_instance_set_midi_out_poly_expr_16(instance, enable ? 1 : 0);
+}
+
+bool PitchLabDpfPlugin::clapNativePolyExpr() const noexcept
+{
+    return clapNativePolyExpr_.load(std::memory_order_acquire);
 }
 
 std::string PitchLabDpfPlugin::uiActivePreset() const
@@ -1100,7 +1141,9 @@ void PitchLabDpfPlugin::testBuildMidiOut(const PL_MidiEvent& e, MidiEvent& me)
 
 Plugin* createPlugin()
 {
-    return new PitchLabDpfPlugin();
+    PitchLabDpfPlugin* const plugin = new PitchLabDpfPlugin();
+    pldpf::clapBridgeRecordCreate(plugin);
+    return plugin;
 }
 
 END_NAMESPACE_DISTRHO

@@ -64,6 +64,14 @@ void pl_mpe_out_set_bend_range(PL_MpeOut* mpe, int semitones); /* 1..96, def 48 
 void pl_mpe_out_set_velocity_floor_db(PL_MpeOut* mpe, float db); /* -90..-12, def -48 */
 void pl_mpe_out_set_velocity_ceiling_db(PL_MpeOut* mpe, float db); /* -30..0, def -6 */
 
+/* Native polyphonic-expression host mode (e.g. CLAP_NOTE_DIALECT_CLAP):
+ *   0 = standard MIDI MPE Lower Zone (Ch 1 master, Ch 2..16 = max 15 voices,
+ *       emits MCM + RPN 0 handshake, clips voice 16). [Default]
+ *   1 = host translates channels 1..16 into note_id-based native expressions
+ *       (all 16 voices on channels 1..16, no MCM/RPN handshake, 0 clipping). */
+void pl_mpe_out_set_poly_expr_16(PL_MpeOut* mpe, int enable);
+int pl_mpe_out_get_poly_expr_16(const PL_MpeOut* mpe);
+
 /* Process one audio block (dtSec = nSamples / sampleRate). Writes up to
  * maxOut events to `out` and returns the event count. Allocation-free. */
 int pl_mpe_out_process(PL_MpeOut* mpe, const PL_MpeFrame* frame, float dtSec, PL_MidiEvent* out,
@@ -81,7 +89,7 @@ int pl_mpe_out_panic(PL_MpeOut* mpe, PL_MidiEvent* out, int maxOut);
 
 /* Live UI telemetry (relaxed atomic loads, safe from any thread). */
 int pl_mpe_out_active_voice_count(const PL_MpeOut* mpe); /* 0..16 */
-int pl_mpe_out_clipped_voice_count(const PL_MpeOut* mpe); /* 0..1 (MPE > 15 voices) */
+int pl_mpe_out_clipped_voice_count(const PL_MpeOut* mpe); /* 0..1 (0 in poly-expr 16) */
 
 #ifdef __cplusplus
 }

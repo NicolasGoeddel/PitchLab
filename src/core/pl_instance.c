@@ -603,6 +603,20 @@ void pl_instance_release(PL_Instance* s)
         pl_midi_delay_clear(s->midiDelay);
 }
 
+/* WP-87a CLAP: native polyphonic-expression host capability (not a host
+ * parameter; default 0 keeps all non-CLAP hosts bit-identical). */
+void pl_instance_set_midi_out_poly_expr_16(PL_Instance* inst, int enable)
+{
+    if (inst == NULL || inst->mpeOut == NULL) return;
+    pl_mpe_out_set_poly_expr_16(inst->mpeOut, enable);
+}
+
+int pl_instance_get_midi_out_poly_expr_16(const PL_Instance* inst)
+{
+    if (inst == NULL || inst->mpeOut == NULL) return 0;
+    return pl_mpe_out_get_poly_expr_16(inst->mpeOut);
+}
+
 /* ------------------------------------------------------------------ */
 /*                        Parameter-Eingang                           */
 /* ------------------------------------------------------------------ */

@@ -79,6 +79,22 @@ dpf_add_plugin(PitchLab
         ${PL_DPF_UI_SOURCES}
 )
 
+# WP-87a CLAP Note Expression bridge: swap ONLY the CLAP target's DPF main
+# translation unit (which exports `clap_entry`) for our proxy, without touching
+# third_party/DPF. LV2, VST3 and JACK/Standalone stay completely untouched.
+if(TARGET PitchLab-clap)
+    get_target_property(_pl_clap_srcs PitchLab-clap SOURCES)
+    list(FILTER _pl_clap_srcs EXCLUDE REGEX "DistrhoPluginMain\\.cpp$")
+    set_target_properties(PitchLab-clap PROPERTIES SOURCES "${_pl_clap_srcs}")
+    target_sources(PitchLab-clap PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/DpfClapNoteExprBridge.cpp"
+    )
+    target_include_directories(PitchLab-clap PRIVATE
+        "${DPF_PATH}/distrho"
+        "${DPF_PATH}/distrho/src"
+    )
+endif()
+
 target_include_directories(PitchLab
 PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}"

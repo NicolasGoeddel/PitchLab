@@ -249,6 +249,14 @@ int  pl_instance_prepare(PL_Instance* inst, double sampleRate, int maxBlock,
                          int nIn, int nOut, const PL_ParamBlock* initial);
 void pl_instance_release(PL_Instance* inst);
 
+/* WP-87a CLAP: native polyphonic-expression host mode for Voices (MPE).
+ * Not a host parameter. 0 = standard MPE Lower Zone (Ch 1 master, Ch 2..16,
+ * max 15 voices); 1 = 16 voices on channels 1..16 without MCM/RPN CCs
+ * (host translates channels to note_id-based expressions, e.g. CLAP).
+ * Default 0 keeps VST3/LV2/AU/JACK/tests bit-identical. */
+void pl_instance_set_midi_out_poly_expr_16(PL_Instance* inst, int enable);
+int pl_instance_get_midi_out_poly_expr_16(const PL_Instance* inst);
+
 /* Live-Parameter (jeder Thread, allokationsfrei): spiegelt den Wert und
  * wendet die Modul-Setter sofort an (LIVE-Pfad inkl. Reconfigure/Panik). */
 void pl_instance_set_param(PL_Instance* inst, PL_ParamId id, double value);

@@ -383,13 +383,17 @@ void PitchLabDpfUI::drawDeckMidi(ImVec2 pos, ImVec2 size)
     endCard();
 
     const int midiOutMode = static_cast<int>(values[PL_PARAM_MIDI_OUT_MODE] + 0.5f);
+    const bool clapExpr = (plugin != nullptr && plugin->clapNativePolyExpr());
     const char* midiBadge = "Ch 1 Mono";
     ImU32 midiBadgeColor = t.emerald;
     if (midiOutMode == PL_MIDI_OUT_MODE_VOICES_MIDI) {
         midiBadge = "Ch 1 Poly (16v)";
     }
     else if (midiOutMode == PL_MIDI_OUT_MODE_VOICES_MPE) {
-        if (haveUi_ && ui_.midiOutClippedVoices > 0) {
+        if (clapExpr) {
+            midiBadge = "CLAP 16v Expr";
+        }
+        else if (haveUi_ && ui_.midiOutClippedVoices > 0) {
             midiBadge = "MPE 15/16!";
             midiBadgeColor = t.amber;
         }
@@ -415,7 +419,8 @@ void PitchLabDpfUI::drawDeckMidi(ImVec2 pos, ImVec2 size)
         drawLabeledSlider("Velocity Ceiling", PL_PARAM_VELOCITY_CEILING,
                           t.emerald, cw, "%.1f dBFS");
         rowPitchOverride_ = 0.0f;
-        if (values[PL_PARAM_MIDI_OUT_ENABLED] > 0.5f && midiOutMode == PL_MIDI_OUT_MODE_VOICES_MPE)
+        if (values[PL_PARAM_MIDI_OUT_ENABLED] > 0.5f &&
+            midiOutMode == PL_MIDI_OUT_MODE_VOICES_MPE && !clapExpr)
         {
             if (haveUi_ && ui_.midiOutClippedVoices > 0) {
                 ImGui::TextColored(toVec4(t.amber),

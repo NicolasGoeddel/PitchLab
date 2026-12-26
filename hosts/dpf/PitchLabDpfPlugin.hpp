@@ -76,6 +76,12 @@ public:
      * never by run(), processCore() or serviceLoop(). */
     std::string uiActivePreset() const;
 
+    /* WP-87a CLAP: native CLAP_NOTE_DIALECT_CLAP output (16 voices on
+     * channels 1..16 without MCM/RPN CCs). Set by the CLAP entry bridge before
+     * init(); never touched on the audio thread. */
+    void setClapNativePolyExpr(bool enable) noexcept;
+    bool clapNativePolyExpr() const noexcept;
+
 #ifdef PL_DPF_TEST_HOOKS
     /* Deterministic hooks for tests/dpf_adapter_test.cpp. In this build the
      * background service thread is NOT started; tests drive serviceOnce()
@@ -198,6 +204,7 @@ private:
     std::atomic<uint32_t> reportedLatency{0};
     std::atomic<uint32_t> uiLatency_{0};
     std::atomic<int> phaseLockMode{1};
+    std::atomic<bool> clapNativePolyExpr_{false};
     /* Audit E / P1.8a: zuletzt vom Host geladene State-Schema-Version.
      * Akzeptiert 1 und 2 sauber; getState meldet immer die aktuelle "2". */
     std::atomic<int> loadedSchemaVersion_{2};
@@ -252,5 +259,13 @@ private:
 };
 
 END_NAMESPACE_DISTRHO
+
+namespace pldpf {
+/* WP-87a CLAP: main-thread capture hooks used by DpfClapNoteExprBridge.cpp.
+ * The bridge brackets inner clap_create_plugin() so createPlugin() can hand
+ * the freshly constructed PitchLabDpfPlugin to the CLAP entry bridge. */
+void clapBridgeBeginCreate() noexcept;
+DISTRHO_NAMESPACE::PitchLabDpfPlugin* clapBridgeEndCreate() noexcept;
+} // namespace pldpf
 
 #endif /* PL_DPF_PLUGIN_HPP_INCLUDED */
