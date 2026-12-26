@@ -39,6 +39,7 @@
 #define PL_MPE_CONFIRM_SEC (0.015f)
 #define PL_MPE_HYST_CENTS (40.0f)
 #define PL_MPE_VEL_HYST_DB (3.0f)
+#define PL_MPE_ONSET_REFRACTORY_SEC (0.025f)
 
 #define PL_MPE_BEND_RANGE_MIN (1)
 #define PL_MPE_BEND_RANGE_MAX (96)
@@ -54,7 +55,9 @@ typedef struct {
     int activeNote; /* -1 = none */
     int lastBend14;
     int lastCc74;
+    int lastPressure;
     float exprTimerSec;
+    float noteAgeSec;
     int candNote;
     float candTimerSec;
 } PL_MpeSlot;
@@ -84,7 +87,9 @@ static void slot_reset(PL_MpeSlot* s)
     s->activeNote = -1;
     s->lastBend14 = PL_MPE_BEND_CENTER;
     s->lastCc74 = 64;
+    s->lastPressure = -1;
     s->exprTimerSec = 0.0f;
+    s->noteAgeSec = 0.0f;
     s->candNote = -1;
     s->candTimerSec = 0.0f;
 }
@@ -104,7 +109,9 @@ static void runtime_reset(PL_MpeOut* m)
         slot_reset(&m->slot[i]);
     memset(m->noteRef, 0, sizeof(m->noteRef));
     m->levelGateOpen = 0;
-    m->hangoverSec = 0.0f;
+    /* Cold start: never treat the initial silence as an active hangover
+     * window (prevents a 150 ms phantom chord burst on mode entry). */
+    m->hangoverSec = PL_MPE_HANGOVER_SEC;
     PL_ATOMIC_STORE_RLX(&m->activeVoices, 0);
     PL_ATOMIC_STORE_RLX(&m->clippedVoices, 0);
 }
@@ -222,6 +229,48 @@ static int mpe_compute_vel(const PL_MpeOut* m, float gainScale, float rms, int a
     return v;
 }
 
+/* Continuous loudness envelope: same dB-linear curve, 0..127, 0 below floor
+ * for audio-gated material; Fixed Root (audioGated == 0) falls back to 100. */
+static int mpe_compute_pressure(const PL_MpeOut* m, float gainScale, float rms, int audioGated)
+{
+    int base = mpe_velocity_from_rms(m, rms);
+    float gs = gainScale;
+    int v;
+
+    if (base <= 0) {
+        if (audioGated != 0) return 0;
+        base = 100;
+    }
+    if (!isfinite(gs) || gs <= 0.0f) gs = 1.0f;
+    if (gs < 0.25f) gs = 0.25f;
+    if (gs > 2.0f) gs = 2.0f;
+    v = (int)floorf((float)base * gs + 0.5f);
+    if (v < 0) v = 0;
+    if (v > 127) v = 127;
+    return v;
+}
+
+static int mpe_round_note(float continuousMidi)
+{
+    int q = (int)floorf(continuousMidi + 0.5f);
+    if (q < 0) q = 0;
+    if (q > 127) q = 127;
+    return q;
+}
+
+static int snap_continuous(const PL_MpeVoiceSnap* s, int targetNote, float* out)
+{
+    if (isfinite(s->continuousMidi) && s->continuousMidi >= -0.5f && s->continuousMidi <= 127.5f) {
+        *out = s->continuousMidi;
+        return 1;
+    }
+    if (targetNote >= 0 && targetNote <= 127) {
+        *out = (float)targetNote;
+        return 1;
+    }
+    return 0;
+}
+
 static int mpe_compute_bend14(float continuousMidi, int baseNote, int bendRange)
 {
     double cents, b;
@@ -291,6 +340,13 @@ static int emit_bend(PL_MidiEvent* out, int* n, int maxOut, int ch, int bend14)
 static int emit_cc(PL_MidiEvent* out, int* n, int maxOut, int ch, int cc, int val)
 {
     return emit_event(out, n, maxOut, PL_MIDI_CC, ch, cc, val, 0);
+}
+
+static int emit_channel_pressure(PL_MidiEvent* out, int* n, int maxOut, int ch, int pressure)
+{
+    if (pressure < 0) pressure = 0;
+    if (pressure > 127) pressure = 127;
+    return emit_event(out, n, maxOut, PL_MIDI_CHANNEL_PRESSURE, ch, 0, pressure, 0);
 }
 
 /* MCM (RPN 6, Ch 1): 5 events. Returns 1 when written. */
@@ -492,8 +548,8 @@ static int mpe_lower_allocate_channel(PL_MpeOut* m, int v)
     return 0;
 }
 
-static int process_mpe_mode(PL_MpeOut* m, const PL_MpeFrame* frame, float dtSec, int audioOpen,
-                            PL_MidiEvent* out, int maxOut)
+static int process_mpe_mode(PL_MpeOut* m, const PL_MpeFrame* frame, float dtSec, int gateActive,
+                            int holdOpen, PL_MidiEvent* out, int maxOut)
 {
     int n = 0;
     int bendRange = PL_ATOMIC_LOAD_RLX(&m->bendRange);
@@ -512,17 +568,20 @@ static int process_mpe_mode(PL_MpeOut* m, const PL_MpeFrame* frame, float dtSec,
         if (emit_rpn0_bend_range(out, &n, maxOut, bendRange)) m->sentBendRange = bendRange;
     }
 
-    /* 2. Step 1: release pass FIRST (frees channels in the same block). */
+    /* Age every sounding note once per block (25 ms onset refractory guard). */
+    for (v = 0; v < PL_MPE_MAX_VOICES; ++v)
+        if (m->slot[v].activeNote >= 0) m->slot[v].noteAgeSec += dtSec;
+
+    /* 2. Step 1: release pass FIRST (frees channels in the same block).
+     * Already-sounding notes are held across brief unvoiced dips (holdOpen). */
     for (v = 0; v < PL_MPE_MAX_VOICES; ++v) {
         PL_MpeVoiceSnap snap;
-        int want;
         int ch;
         int sendBend;
 
         if (m->slot[v].activeNote < 0) continue;
         get_snap(frame, v, &snap);
-        want = snap_wants_sound(&snap, audioOpen);
-        if (want) continue;
+        if (snap_wants_sound(&snap, holdOpen)) continue;
 
         ch = m->voiceCh[v];
         if (ch < PL_MPE_LOWER_FIRST_CH || ch > PL_MPE_LOWER_LAST_CH) {
@@ -543,22 +602,24 @@ static int process_mpe_mode(PL_MpeOut* m, const PL_MpeFrame* frame, float dtSec,
     for (v = 0; v < PL_MPE_MAX_VOICES; ++v) {
         PL_MpeVoiceSnap snap;
         PL_MpeSlot* slot = &m->slot[v];
-        int want;
-        int desired;
+        int targetNote;
         int ch;
         int bend14;
         int cc74;
         int vel;
+        int pressure;
+        float contMidi = -1.0f;
 
         get_snap(frame, v, &snap);
-        want = snap_wants_sound(&snap, audioOpen);
-        if (!want) continue;
-
-        desired = resolve_desired_note(slot, &snap, dtSec);
-        if (desired < 0) continue;
 
         if (slot->activeNote < 0) {
-            if (n + 3 > maxOut) continue;
+            int desired;
+            /* Brand-new notes require an open audio gate, never merely the
+             * hangover hold window. */
+            if (!gateActive || !snap_wants_sound(&snap, 1)) continue;
+            desired = resolve_desired_note(slot, &snap, dtSec);
+            if (desired < 0) continue;
+            if (n + 4 > maxOut) continue; /* Bend + CC74 + NoteOn + Pressure */
             if (m->voiceCh[v] == 0) {
                 ch = mpe_lower_allocate_channel(m, v);
                 if (ch == 0) {
@@ -568,20 +629,27 @@ static int process_mpe_mode(PL_MpeOut* m, const PL_MpeFrame* frame, float dtSec,
             } else {
                 ch = m->voiceCh[v];
             }
-            bend14 = mpe_compute_bend14(snap.continuousMidi, desired, bendRange);
+            targetNote = (snap.targetNote >= 0 && snap.targetNote <= 127) ? snap.targetNote : -1;
+            (void)snap_continuous(&snap, targetNote, &contMidi);
+            bend14 = mpe_compute_bend14(contMidi, desired, bendRange);
             cc74 = mpe_clamp_cc74(snap.formantPct);
             vel = mpe_compute_vel(m, snap.gainScale, frame->rms, frame->audioGated);
+            pressure = mpe_compute_pressure(m, snap.gainScale, frame->rms, frame->audioGated);
             emit_bend(out, &n, maxOut, ch, bend14);
             emit_cc(out, &n, maxOut, ch, 74, cc74);
             emit_note_on(out, &n, maxOut, ch, desired, vel);
+            emit_channel_pressure(out, &n, maxOut, ch, pressure);
             slot->activeNote = desired;
             slot->lastBend14 = bend14;
             slot->lastCc74 = cc74;
+            slot->lastPressure = pressure;
             slot->exprTimerSec = 0.0f;
+            slot->noteAgeSec = 0.0f;
             slot->candTimerSec = 0.0f;
             continue;
         }
 
+        if (!snap_wants_sound(&snap, holdOpen)) continue;
         ch = m->voiceCh[v];
         if (ch < PL_MPE_LOWER_FIRST_CH || ch > PL_MPE_LOWER_LAST_CH) {
             /* Defensive: an active note without a member channel cannot be
@@ -589,30 +657,53 @@ static int process_mpe_mode(PL_MpeOut* m, const PL_MpeFrame* frame, float dtSec,
             slot_reset(slot);
             continue;
         }
+        targetNote = (snap.targetNote >= 0 && snap.targetNote <= 127) ? snap.targetNote : -1;
+        if (!snap_continuous(&snap, targetNote, &contMidi)) continue;
 
-        if (desired != slot->activeNote) {
-            if (n + 4 > maxOut) continue;
-            bend14 = mpe_compute_bend14(snap.continuousMidi, desired, bendRange);
-            cc74 = mpe_clamp_cc74(snap.formantPct);
-            vel = mpe_compute_vel(m, snap.gainScale, frame->rms, frame->audioGated);
-            emit_note_off(out, &n, maxOut, ch, slot->activeNote);
-            emit_bend(out, &n, maxOut, ch, bend14);
-            if (cc74 != slot->lastCc74) emit_cc(out, &n, maxOut, ch, 74, cc74);
-            emit_note_on(out, &n, maxOut, ch, desired, vel);
-            slot->activeNote = desired;
-            slot->lastBend14 = bend14;
-            slot->lastCc74 = cc74;
-            slot->exprTimerSec = 0.0f;
-            slot->candTimerSec = 0.0f;
-            continue;
+        /* Unified MPE legato: a sounding note never retriggers on semitone
+         * crossings or harmony target-note changes. It only re-anchors on a
+         * genuine onset (25 ms refractory guard) or the bend-range rail. */
+        {
+            int newNote = slot->activeNote;
+            int retrigger = 0;
+            if (frame->onset != 0 && gateActive != 0 &&
+                slot->noteAgeSec >= PL_MPE_ONSET_REFRACTORY_SEC) {
+                newNote = (targetNote >= 0) ? targetNote : mpe_round_note(contMidi);
+                retrigger = 1;
+            } else if (fabsf(contMidi - (float)slot->activeNote) > (float)bendRange - 0.25f) {
+                newNote = mpe_round_note(contMidi);
+                retrigger = 1;
+            }
+            if (retrigger) {
+                if (n + 5 > maxOut) continue;
+                bend14 = mpe_compute_bend14(contMidi, newNote, bendRange);
+                cc74 = mpe_clamp_cc74(snap.formantPct);
+                vel = mpe_compute_vel(m, snap.gainScale, frame->rms, frame->audioGated);
+                pressure = mpe_compute_pressure(m, snap.gainScale, frame->rms, frame->audioGated);
+                emit_note_off(out, &n, maxOut, ch, slot->activeNote);
+                emit_bend(out, &n, maxOut, ch, bend14);
+                if (cc74 != slot->lastCc74) emit_cc(out, &n, maxOut, ch, 74, cc74);
+                emit_note_on(out, &n, maxOut, ch, newNote, vel);
+                emit_channel_pressure(out, &n, maxOut, ch, pressure);
+                slot->activeNote = newNote;
+                slot->lastBend14 = bend14;
+                slot->lastCc74 = cc74;
+                slot->lastPressure = pressure;
+                slot->exprTimerSec = 0.0f;
+                slot->noteAgeSec = 0.0f;
+                slot->candTimerSec = 0.0f;
+                continue;
+            }
         }
 
-        /* Sustained note: rate-limited continuous expression updates. */
+        /* Sustained note: rate-limited continuous expression updates relative
+         * to the triggered base note. */
         slot->exprTimerSec += dtSec;
         if (slot->exprTimerSec >= PL_MPE_EXPR_MIN_INTERVAL_SEC) {
             slot->exprTimerSec = 0.0f;
-            bend14 = mpe_compute_bend14(snap.continuousMidi, desired, bendRange);
+            bend14 = mpe_compute_bend14(contMidi, slot->activeNote, bendRange);
             cc74 = mpe_clamp_cc74(snap.formantPct);
+            pressure = mpe_compute_pressure(m, snap.gainScale, frame->rms, frame->audioGated);
             if (abs(bend14 - slot->lastBend14) >= PL_MPE_BEND_DEADBAND && n < maxOut) {
                 emit_bend(out, &n, maxOut, ch, bend14);
                 slot->lastBend14 = bend14;
@@ -620,6 +711,10 @@ static int process_mpe_mode(PL_MpeOut* m, const PL_MpeFrame* frame, float dtSec,
             if (cc74 != slot->lastCc74 && n < maxOut) {
                 emit_cc(out, &n, maxOut, ch, 74, cc74);
                 slot->lastCc74 = cc74;
+            }
+            if (pressure != slot->lastPressure && n < maxOut) {
+                emit_channel_pressure(out, &n, maxOut, ch, pressure);
+                slot->lastPressure = pressure;
             }
         }
     }
@@ -633,14 +728,15 @@ static int process_mpe_mode(PL_MpeOut* m, const PL_MpeFrame* frame, float dtSec,
 
 /* --- Mode B: Standard Poly MIDI (16 voices on Channel 1) ------------------ */
 
-static int process_midi_mode(PL_MpeOut* m, const PL_MpeFrame* frame, float dtSec, int audioOpen,
-                             PL_MidiEvent* out, int maxOut)
+static int process_midi_mode(PL_MpeOut* m, const PL_MpeFrame* frame, float dtSec, int gateActive,
+                             int holdOpen, PL_MidiEvent* out, int maxOut)
 {
     int n = 0;
     int activeNow = 0;
     int v;
 
-    /* Release pass. */
+    /* Release pass. Sounding notes are held across brief unvoiced dips
+     * (holdOpen) up to the 150 ms hangover window. */
     for (v = 0; v < PL_MPE_MAX_VOICES; ++v) {
         PL_MpeVoiceSnap snap;
         int want;
@@ -649,7 +745,7 @@ static int process_midi_mode(PL_MpeOut* m, const PL_MpeFrame* frame, float dtSec
 
         if (m->slot[v].activeNote < 0) continue;
         get_snap(frame, v, &snap);
-        want = snap_wants_sound(&snap, audioOpen);
+        want = snap_wants_sound(&snap, holdOpen);
         if (want) continue;
         oldNote = m->slot[v].activeNote;
         ref = m->noteRef[oldNote];
@@ -671,8 +767,14 @@ static int process_midi_mode(PL_MpeOut* m, const PL_MpeFrame* frame, float dtSec
         int vel;
 
         get_snap(frame, v, &snap);
-        want = snap_wants_sound(&snap, audioOpen);
-        if (!want) continue;
+        if (slot->activeNote < 0) {
+            /* Brand-new notes require an open audio gate, never merely the
+             * hangover hold window. */
+            if (!gateActive || !snap_wants_sound(&snap, 1)) continue;
+        } else {
+            want = snap_wants_sound(&snap, holdOpen);
+            if (!want) continue;
+        }
         desired = resolve_desired_note(slot, &snap, dtSec);
         if (desired < 0) continue;
         oldNote = slot->activeNote;
@@ -714,7 +816,7 @@ static int process_midi_mode(PL_MpeOut* m, const PL_MpeFrame* frame, float dtSec
 /* --- Public processing ---------------------------------------------------- */
 
 static void update_audio_gate(PL_MpeOut* mpe, const PL_MpeFrame* frame, float dtSec,
-                              int* audioOpenOut)
+                              int* gateActiveOut, int* holdOpenOut)
 {
     float floorDb, ceilDb, levelDb;
     int gateActive;
@@ -726,24 +828,31 @@ static void update_audio_gate(PL_MpeOut* mpe, const PL_MpeFrame* frame, float dt
     } else if (levelDb < floorDb - PL_MPE_VEL_HYST_DB) {
         mpe->levelGateOpen = 0;
     }
-    gateActive = (frame->voiced != 0) && (mpe->levelGateOpen != 0);
-    *audioOpenOut = 1;
+    /* Fixed Root (audioGated == 0) follows the voices directly. Otherwise the
+     * gate needs voiced input AND an open level gate. */
+    gateActive = (frame->audioGated == 0) || ((frame->voiced != 0) && (mpe->levelGateOpen != 0));
     if (frame->audioGated) {
         if (gateActive)
             mpe->hangoverSec = 0.0f;
         else
             mpe->hangoverSec += dtSec;
-        *audioOpenOut = (gateActive || mpe->hangoverSec < PL_MPE_HANGOVER_SEC) ? 1 : 0;
     } else {
         mpe->hangoverSec = 0.0f;
     }
+    *gateActiveOut = gateActive ? 1 : 0;
+    /* holdOpen keeps sounding notes alive across brief unvoiced dips;
+     * gateActive is required to start a brand-new note. */
+    *holdOpenOut =
+        ((frame->audioGated == 0) || gateActive || (mpe->hangoverSec < PL_MPE_HANGOVER_SEC)) ? 1
+                                                                                             : 0;
 }
 
 int pl_mpe_out_process(PL_MpeOut* mpe, const PL_MpeFrame* frame, float dtSec, PL_MidiEvent* out,
                        int maxOut)
 {
     int mode;
-    int audioOpen = 1;
+    int gateActive = 0;
+    int holdOpen = 1;
     int nPre = 0;
 
     if (mpe == NULL || frame == NULL || out == NULL || maxOut <= 0) return 0;
@@ -763,7 +872,7 @@ int pl_mpe_out_process(PL_MpeOut* mpe, const PL_MpeFrame* frame, float dtSec, PL
         mpe->currentMode = mode;
     }
 
-    update_audio_gate(mpe, frame, dtSec, &audioOpen);
+    update_audio_gate(mpe, frame, dtSec, &gateActive, &holdOpen);
 
     /* When a mode switch produced teardown events, append the new mode's
      * events after them. The temporary buffer keeps state and events
@@ -776,17 +885,17 @@ int pl_mpe_out_process(PL_MpeOut* mpe, const PL_MpeFrame* frame, float dtSec, PL
         if (rem <= 0) return nPre;
         if (rem > (int)(sizeof(tmp) / sizeof(tmp[0]))) rem = (int)(sizeof(tmp) / sizeof(tmp[0]));
         if (mode == PL_MIDI_OUT_MODE_VOICES_MPE)
-            cnt = process_mpe_mode(mpe, frame, dtSec, audioOpen, tmp, rem);
+            cnt = process_mpe_mode(mpe, frame, dtSec, gateActive, holdOpen, tmp, rem);
         else
-            cnt = process_midi_mode(mpe, frame, dtSec, audioOpen, tmp, rem);
+            cnt = process_midi_mode(mpe, frame, dtSec, gateActive, holdOpen, tmp, rem);
         for (k = 0; k < cnt; ++k)
             out[nPre + k] = tmp[k];
         return nPre + cnt;
     }
 
     if (mode == PL_MIDI_OUT_MODE_VOICES_MPE)
-        return process_mpe_mode(mpe, frame, dtSec, audioOpen, out, maxOut);
-    return process_midi_mode(mpe, frame, dtSec, audioOpen, out, maxOut);
+        return process_mpe_mode(mpe, frame, dtSec, gateActive, holdOpen, out, maxOut);
+    return process_midi_mode(mpe, frame, dtSec, gateActive, holdOpen, out, maxOut);
 }
 
 int pl_mpe_out_deactivate(PL_MpeOut* mpe, PL_MidiEvent* out, int maxOut)

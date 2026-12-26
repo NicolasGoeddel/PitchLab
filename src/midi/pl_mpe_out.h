@@ -47,6 +47,7 @@ typedef struct
     int audioGated; /* 1 = gate on voiced + levelGate (150 ms hangover);
                      * 0 = follow voice[].active directly (Fixed Root MIDI) */
     int voiced; /* input voiced && confidence >= gate (1 when Freeze frozen) */
+    int onset; /* 1 = genuine detector onset this block (0 while Freeze frozen) */
     float rms; /* input RMS (linear) for velocity curve + level gate */
     int nVoices; /* number of valid entries in voice[] (0..PL_MPE_MAX_VOICES) */
     PL_MpeVoiceSnap voice[PL_MPE_MAX_VOICES];

@@ -2257,6 +2257,7 @@ if (c->midiOutMode != PL_MIDI_OUT_MODE_PITCH_DETECT && s->mpeOut != NULL && !c->
     int fixedRefNote = s->frame.fixedReferenceNote;
     int hasDiscreteTarget;
     int isFixedRootMidi;
+    int freezeFrozen;
     int v;
     float a4;
     float baseF0 = 0.0f;
@@ -2273,8 +2274,11 @@ if (c->midiOutMode != PL_MIDI_OUT_MODE_PITCH_DETECT && s->mpeOut != NULL && !c->
     mf.audioGated = isFixedRootMidi ? 0 : 1;
     a4 = (s->frame.a4 > 0.0f && isfinite(s->frame.a4)) ? s->frame.a4 : 440.0f;
 
-    if (c->freezeActiveNow && c->freezeStateNow == PL_FREEZE_STATE_FROZEN &&
-        s->freezeCapturedF0 > 20.0f) {
+    freezeFrozen = (c->freezeActiveNow && c->freezeStateNow == PL_FREEZE_STATE_FROZEN &&
+                    s->freezeCapturedF0 > 20.0f)
+                       ? 1
+                       : 0;
+    if (freezeFrozen) {
         baseF0 = s->freezeCapturedF0;
         mf.voiced = 1;
         mf.rms = (s->frame.rms > 0.25f) ? s->frame.rms : 0.25f;
@@ -2289,6 +2293,9 @@ if (c->midiOutMode != PL_MIDI_OUT_MODE_PITCH_DETECT && s->mpeOut != NULL && !c->
                         : 0;
         mf.rms = (lastRes != NULL && isfinite(lastRes->rms)) ? lastRes->rms : 0.0f;
     }
+    /* A frozen loop holds the chord steady; its detector onsets must not
+     * retrigger MPE notes. */
+    mf.onset = (freezeFrozen ? 0 : c->detOnset);
 
     for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
         humFormant[v] = 0.0f;

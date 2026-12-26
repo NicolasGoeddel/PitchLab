@@ -4,11 +4,13 @@
  * Pure C11, deterministic, synthetic, RT-Guard verified:
  *   MO1 Legacy bit-identity (Pitch Detect default = explicit 0)
  *   MO2 MPE Lower Zone handshake, bend-range RPN, deactivate teardown
- *   MO3 Multi-voice MPE pitch/CC74 accuracy, ordering, discrete note switch
+ *   MO3 Multi-voice MPE pitch/CC74 accuracy, ordering, unified legato
  *   MO4 16-voice MPE clipping (15 channels) and recovery
  *   MO5 Standard poly MIDI on Ch 1, duplicate unison refcounting
  *   MO6 Audio-gate hangover, panic on Ch 1..16, RT-Guard
  *   MO7 PL_Instance Scale SATB / 16-voice Custom Choir / Fixed Stack / Freeze
+ *   MO8 Unified MPE legato sweeps, onset retrigger/refractory, bend rail,
+ *       continuous Channel Pressure, cold-start silence
  */
 
 #include "pl_instance.h"
@@ -131,6 +133,34 @@ static int find_event_idx(const PL_MidiEvent* evs, int n, int type, int ch, int 
         return i;
     }
     return -1;
+}
+
+static int count_channel_pressure(const PL_MidiEvent* evs, int n, int ch)
+{
+    int i, c = 0;
+    for (i = 0; i < n; ++i)
+        if (evs[i].type == PL_MIDI_CHANNEL_PRESSURE && (ch < 0 || evs[i].channel == ch)) ++c;
+    return c;
+}
+
+static int last_bend_on_ch(const PL_MidiEvent* evs, int n, int ch, int* outBend)
+{
+    int i, found = 0;
+    for (i = 0; i < n; ++i) {
+        if (evs[i].type == PL_MIDI_PITCH_BEND && evs[i].channel == ch) {
+            *outBend = evs[i].bend14;
+            found = 1;
+        }
+    }
+    return found;
+}
+
+static int last_pressure_on_ch(const PL_MidiEvent* evs, int n, int ch)
+{
+    int i, v = -1;
+    for (i = 0; i < n; ++i)
+        if (evs[i].type == PL_MIDI_CHANNEL_PRESSURE && evs[i].channel == ch) v = evs[i].velocity;
+    return v;
 }
 
 /* Open-note tracker per (channel, note). */
@@ -395,7 +425,7 @@ static void test_mo3(void)
     static const int expCc74[4] = {33, 64, 96, 127};
     int v, i, n;
     int orderOk = 1, pitchOk = 1, ccOk = 1, channelsOk = 1;
-    int switchOk = 1;
+    int legatoOk = 1;
     float maxErrCents = 0.0f;
 
     printf("\n[MO3] Multi-Voice MPE Accuracy, Ordering & Note Switches\n");
@@ -419,13 +449,15 @@ static void test_mo3(void)
         const int bendIdx = find_event_idx(ev, n, PL_MIDI_PITCH_BEND, ch, -1);
         int cc74Idx = -1;
         int noteIdx = find_event_idx(ev, n, PL_MIDI_NOTE_ON, ch, -1);
+        const int pressIdx = find_event_idx(ev, n, PL_MIDI_CHANNEL_PRESSURE, ch, -1);
         for (i = 0; i < n; ++i) {
             if (ev[i].type == PL_MIDI_CC && ev[i].channel == ch && ev[i].note == 74) {
                 cc74Idx = i;
                 if (ev[i].velocity != expCc74[v]) ccOk = 0;
             }
         }
-        if (bendIdx < 0 || cc74Idx < 0 || noteIdx < 0 || !(bendIdx < cc74Idx && cc74Idx < noteIdx))
+        if (bendIdx < 0 || cc74Idx < 0 || noteIdx < 0 || pressIdx < 0 ||
+            !(bendIdx < cc74Idx && cc74Idx < noteIdx && noteIdx < pressIdx))
             orderOk = 0;
         if (noteIdx < 0 || ev[noteIdx].note != baseNote[v]) channelsOk = 0;
         if (bendIdx >= 0) {
@@ -438,7 +470,8 @@ static void test_mo3(void)
         }
         if (!(ev[noteIdx].velocity > 0)) pitchOk = 0;
     }
-    check(orderOk, "MO3a PITCH_BEND + CC74 strictly before NOTE_ON", "per member channel 2..5");
+    check(orderOk, "MO3a PITCH_BEND -> CC74 -> NOTE_ON -> CHANNEL_PRESSURE",
+          "per member channel 2..5");
     check(channelsOk, "MO3b voices emitted on Ch 2..5", "channels 2..5 allocated in order");
     check(ccOk, "MO3c CC74 values 33/64/96/127", "-25/0/+25/+50 % formant");
     {
@@ -447,19 +480,28 @@ static void test_mo3(void)
         check(pitchOk, "MO3d decoded pitch within 1.5 cents @ +/-48 st", detail);
     }
 
-    /* Chord switch: C3 -> G2 (and the full chord moves down 5 semitones). */
+    /* Chord switch C3 -> G2 without onset: unified MPE legato keeps the
+     * original Note-Ons alive and tracks -5 st via pitch bend. */
     for (v = 0; v < 4; ++v)
         voice_set(&f, v, 1, baseNote[v] - 5, (float)(baseNote[v] - 5) + cents[v] / 100.0f,
                   formant[v]);
     n = pl_mpe_out_process(m, &f, 0.00533f, ev, 128);
-    for (v = 0; v < 4; ++v) {
-        const int ch = 2 + v;
-        const int offIdx = find_event_idx(ev, n, PL_MIDI_NOTE_OFF, ch, baseNote[v]);
-        const int onIdx = find_event_idx(ev, n, PL_MIDI_NOTE_ON, ch, baseNote[v] - 5);
-        if (offIdx < 0 || onIdx < 0 || !(offIdx < onIdx)) switchOk = 0;
+    {
+        const int noEdges =
+            (count_type(ev, n, PL_MIDI_NOTE_ON) == 0 && count_type(ev, n, PL_MIDI_NOTE_OFF) == 0);
+        int pitchTrackOk = 1;
+        for (v = 0; v < 4; ++v) {
+            const int ch = 2 + v;
+            const double want = (double)baseNote[v] - 5.0 + (double)cents[v] / 100.0;
+            int bend14 = 8192;
+            const int seen = last_bend_on_ch(ev, n, ch, &bend14);
+            const double decoded = (double)baseNote[v] + ((double)(bend14 - 8192) / 8192.0) * 48.0;
+            if (!seen || fabs(decoded - want) * 100.0 > 1.5) pitchTrackOk = 0;
+        }
+        if (!noEdges || !pitchTrackOk) legatoOk = 0;
+        check(legatoOk, "MO3e legato: chord switch emits 0 edges, bends -5 st",
+              "unified MPE legato, no retrigger");
     }
-    check(switchOk, "MO3e chord switch C3->G2 Note-Off before Note-On",
-          "same sticky member channel");
     check(pl_mpe_out_active_voice_count(m) == 4 && pl_mpe_out_clipped_voice_count(m) == 0,
           "MO3f telemetry 4 active / 0 clipped", "4 voices");
     pl_mpe_out_destroy(&m);
@@ -1047,11 +1089,397 @@ static void test_mo7_freeze(void)
     pl_instance_destroy(&inst);
 }
 
+/* --- MO8: Unified legato, onsets, bend rail, pressure, cold start -------- */
+
+static void test_mo8_sweep_free(void)
+{
+    PL_MpeOut* m = pl_mpe_out_create();
+    PL_MpeFrame f;
+    PL_MidiEvent ev[128];
+    int i, n;
+    int noteOns = 0, noteOffs = 0;
+    int pitchOk = 1;
+    float maxErr = 0.0f;
+    int started = 0;
+    int t;
+
+    printf("\n[MO8a] Continuous 12-Semitone Sweep (Free mode, targetNote=-1)\n");
+    if (m == NULL) {
+        check(0, "MO8a create", "pl_mpe_out_create failed");
+        return;
+    }
+
+    frame_default(&f, PL_MIDI_OUT_MODE_VOICES_MPE, 0);
+    f.nVoices = 1;
+    voice_set(&f, 0, 1, -1, 60.0f, 0.0f);
+    pl_mpe_out_reset(m);
+    n = pl_mpe_out_process(m, &f, 0.00533f, ev, 128); /* handshake */
+    (void)n;
+
+    /* Pitch-derived start needs 15 ms confirmation (3 blocks at 5.33 ms). */
+    for (t = 0; t < 8 && !started; ++t) {
+        n = pl_mpe_out_process(m, &f, 0.00533f, ev, 128);
+        for (i = 0; i < n; ++i) {
+            if (ev[i].type == PL_MIDI_NOTE_ON && ev[i].velocity > 0) {
+                ++noteOns;
+                if (ev[i].note == 60) started = 1;
+            }
+        }
+    }
+    check(started && noteOns == 1, "MO8a1 Free-mode start confirms and emits 1 Note-On",
+          "15 ms candidate timer, note 60");
+
+    for (t = 1; t <= 120; ++t) {
+        const float cont = 60.0f + 0.1f * (float)t;
+        int bend14 = 8192;
+        voice_set(&f, 0, 1, -1, cont, 0.0f);
+        n = pl_mpe_out_process(m, &f, 0.00533f, ev, 128);
+        for (i = 0; i < n; ++i) {
+            if (ev[i].type == PL_MIDI_NOTE_ON && ev[i].velocity > 0) ++noteOns;
+            if (ev[i].type == PL_MIDI_NOTE_OFF) ++noteOffs;
+        }
+        if (!last_bend_on_ch(ev, n, 2, &bend14)) continue;
+        {
+            const double decoded = 60.0 + ((double)(bend14 - 8192) / 8192.0) * 48.0;
+            const float err = (float)fabs(decoded - (double)cont) * 100.0f;
+            if (err > maxErr) maxErr = err;
+            if (err > 1.5f) pitchOk = 0;
+        }
+    }
+    {
+        char detail[96];
+        snprintf(detail, sizeof(detail), "noteOn=%d noteOff=%d maxErr=%.2f ct", noteOns, noteOffs,
+                 (double)maxErr);
+        check(noteOns == 1 && noteOffs == 0 && pitchOk,
+              "MO8a2 sweep +12 st: 1 Note-On, 0 retriggers, bend <= 1.5 ct", detail);
+    }
+    pl_mpe_out_destroy(&m);
+}
+
+static void test_mo8_sweep_harmony(void)
+{
+    PL_MpeOut* m = pl_mpe_out_create();
+    PL_MpeFrame f;
+    PL_MidiEvent ev[128];
+    int i, n;
+    int noteOns = 0, noteOffs = 0;
+    int pitchOk = 1;
+    float maxErr = 0.0f;
+    int t;
+
+    printf("\n[MO8b] Continuous 12-Semitone Sweep (Harmony mode, targetNote>=0)\n");
+    if (m == NULL) {
+        check(0, "MO8b create", "pl_mpe_out_create failed");
+        return;
+    }
+
+    frame_default(&f, PL_MIDI_OUT_MODE_VOICES_MPE, 0);
+    f.nVoices = 0;
+    pl_mpe_out_reset(m);
+    n = pl_mpe_out_process(m, &f, 0.00533f, ev, 128); /* handshake */
+    (void)n;
+    f.nVoices = 1;
+    voice_set(&f, 0, 1, 60, 60.0f, 0.0f);
+    n = pl_mpe_out_process(m, &f, 0.00533f, ev, 128);
+    for (i = 0; i < n; ++i)
+        if (ev[i].type == PL_MIDI_NOTE_ON && ev[i].velocity > 0) ++noteOns;
+    check(noteOns == 1, "MO8b1 Harmony start emits 1 Note-On at targetNote 60",
+          "discrete target start");
+
+    /* Harmony target follows the pitch (+1 note per semitone) with onset=0. */
+    for (t = 1; t <= 120; ++t) {
+        const float cont = 60.0f + 0.1f * (float)t;
+        const int target = 60 + (int)floorf(0.1f * (float)t + 0.5f);
+        int bend14 = 8192;
+        voice_set(&f, 0, 1, target, cont, 0.0f);
+        n = pl_mpe_out_process(m, &f, 0.00533f, ev, 128);
+        for (i = 0; i < n; ++i) {
+            if (ev[i].type == PL_MIDI_NOTE_ON && ev[i].velocity > 0) ++noteOns;
+            if (ev[i].type == PL_MIDI_NOTE_OFF) ++noteOffs;
+        }
+        if (!last_bend_on_ch(ev, n, 2, &bend14)) continue;
+        {
+            const double decoded = 60.0 + ((double)(bend14 - 8192) / 8192.0) * 48.0;
+            const float err = (float)fabs(decoded - (double)cont) * 100.0f;
+            if (err > maxErr) maxErr = err;
+            if (err > 1.5f) pitchOk = 0;
+        }
+    }
+    {
+        char detail[96];
+        snprintf(detail, sizeof(detail), "noteOn=%d noteOff=%d maxErr=%.2f ct", noteOns, noteOffs,
+                 (double)maxErr);
+        check(noteOns == 1 && noteOffs == 0 && pitchOk,
+              "MO8b2 target-note changes do not retrigger; bend <= 1.5 ct", detail);
+    }
+    pl_mpe_out_destroy(&m);
+}
+
+static void test_mo8_onset_retrigger(void)
+{
+    PL_MpeOut* m = pl_mpe_out_create();
+    PL_MpeFrame f;
+    PL_MidiEvent ev[128];
+    int i, n;
+
+    printf("\n[MO8c] Genuine Onset Retrigger & 25 ms Refractory Guard\n");
+    if (m == NULL) {
+        check(0, "MO8c create", "pl_mpe_out_create failed");
+        return;
+    }
+
+    frame_default(&f, PL_MIDI_OUT_MODE_VOICES_MPE, 0);
+    f.nVoices = 0;
+    pl_mpe_out_reset(m);
+    n = pl_mpe_out_process(m, &f, 0.00533f, ev, 128); /* handshake */
+    (void)n;
+    f.nVoices = 1;
+    voice_set(&f, 0, 1, 60, 60.0f, 0.0f);
+    n = pl_mpe_out_process(m, &f, 0.00533f, ev, 128); /* start 60 */
+    check(find_event_idx(ev, n, PL_MIDI_NOTE_ON, 2, 60) >= 0, "MO8c1 start Note-On 60",
+          "baseline note");
+
+    /* Immediate onset (< 25 ms) must NOT retrigger: bend tracks +7 st. */
+    {
+        int bend14 = 8192;
+        int seen = 0;
+        for (i = 0; i < 2; ++i) {
+            voice_set(&f, 0, 1, 67, 67.0f, 0.0f);
+            f.onset = 1;
+            n = pl_mpe_out_process(m, &f, 0.00533f, ev, 128);
+            if (count_type(ev, n, PL_MIDI_NOTE_ON) != 0 ||
+                count_type(ev, n, PL_MIDI_NOTE_OFF) != 0) {
+                check(0, "MO8c2 <25 ms onset suppressed", "double-trigger occurred");
+                pl_mpe_out_destroy(&m);
+                return;
+            }
+            if (last_bend_on_ch(ev, n, 2, &bend14)) seen = 1;
+        }
+        {
+            const double decoded = 60.0 + ((double)(bend14 - 8192) / 8192.0) * 48.0;
+            const float err = (float)fabs(decoded - 67.0) * 100.0f;
+            check(seen && err <= 1.5f, "MO8c2 <25 ms onset suppressed, bend tracks +7 st",
+                  "refractory guard active");
+        }
+    }
+
+    /* Age the note past 25 ms, then retrigger on a genuine onset. */
+    f.onset = 0;
+    n = pl_mpe_out_process(m, &f, 0.015f, ev, 128);
+    n = pl_mpe_out_process(m, &f, 0.015f, ev, 128);
+    (void)n;
+    voice_set(&f, 0, 1, 72, 72.0f, 0.0f);
+    f.onset = 1;
+    n = pl_mpe_out_process(m, &f, 0.00533f, ev, 128);
+    {
+        const int offIdx = find_event_idx(ev, n, PL_MIDI_NOTE_OFF, 2, 60);
+        const int onIdx = find_event_idx(ev, n, PL_MIDI_NOTE_ON, 2, 72);
+        const int pressIdx = find_event_idx(ev, n, PL_MIDI_CHANNEL_PRESSURE, 2, -1);
+        int bendIdx = -1;
+        for (i = 0; i < n; ++i)
+            if (ev[i].type == PL_MIDI_PITCH_BEND && ev[i].channel == 2) {
+                bendIdx = i;
+                break;
+            }
+        check(offIdx >= 0 && bendIdx >= 0 && onIdx >= 0 && pressIdx >= 0 && offIdx < bendIdx &&
+                  bendIdx < onIdx && onIdx < pressIdx,
+              "MO8c3 onset retrigger: Note-Off -> Bend -> Note-On -> Pressure",
+              "clean re-anchor to targetNote 72");
+    }
+    pl_mpe_out_destroy(&m);
+}
+
+static void test_mo8_bend_rail(void)
+{
+    PL_MpeOut* m = pl_mpe_out_create();
+    PL_MpeFrame f;
+    PL_MidiEvent ev[128];
+    int i, n;
+
+    printf("\n[MO8d] Bend-Range Safety Rail Re-Anchor\n");
+    if (m == NULL) {
+        check(0, "MO8d create", "pl_mpe_out_create failed");
+        return;
+    }
+
+    pl_mpe_out_set_bend_range(m, 2);
+    frame_default(&f, PL_MIDI_OUT_MODE_VOICES_MPE, 0);
+    f.nVoices = 0;
+    pl_mpe_out_reset(m);
+    n = pl_mpe_out_process(m, &f, 0.00533f, ev, 128); /* handshake with range 2 */
+    check(n == 11 && ev_cc_is(&ev[7], 2, 6, 2), "MO8d1 handshake announces bend range 2",
+          "RPN0 CC6=2");
+    f.nVoices = 1;
+    voice_set(&f, 0, 1, 60, 60.0f, 0.0f);
+    n = pl_mpe_out_process(m, &f, 0.00533f, ev, 128); /* start 60 */
+    check(find_event_idx(ev, n, PL_MIDI_NOTE_ON, 2, 60) >= 0, "MO8d2 start Note-On 60", NULL);
+
+    /* Slide +3 st: exceeds bend range 2 -> clean re-anchor to 63 at bend center. */
+    voice_set(&f, 0, 1, 60, 63.0f, 0.0f);
+    n = pl_mpe_out_process(m, &f, 0.00533f, ev, 128);
+    {
+        const int offIdx = find_event_idx(ev, n, PL_MIDI_NOTE_OFF, 2, 60);
+        const int onIdx = find_event_idx(ev, n, PL_MIDI_NOTE_ON, 2, 63);
+        int bendIdx = -1;
+        int bend14 = 0;
+        for (i = 0; i < n; ++i)
+            if (ev[i].type == PL_MIDI_PITCH_BEND && ev[i].channel == 2) {
+                bendIdx = i;
+                bend14 = ev[i].bend14;
+            }
+        check(offIdx >= 0 && bendIdx >= 0 && onIdx >= 0 && offIdx < bendIdx && bendIdx < onIdx &&
+                  abs(bend14 - 8192) <= 2,
+              "MO8d3 +3 st with range 2 re-anchors to 63 at bend center",
+              "no bend clamping at rail");
+    }
+    pl_mpe_out_destroy(&m);
+}
+
+static void test_mo8_pressure(void)
+{
+    PL_MpeOut* m = pl_mpe_out_create();
+    PL_MpeFrame f;
+    PL_MidiEvent ev[128];
+    int i, n;
+
+    printf("\n[MO8e] Continuous Channel Pressure Envelope\n");
+    if (m == NULL) {
+        check(0, "MO8e create", "pl_mpe_out_create failed");
+        return;
+    }
+
+    frame_default(&f, PL_MIDI_OUT_MODE_VOICES_MPE, 1); /* audio-gated */
+    f.voiced = 1;
+    f.rms = 0.5f; /* ~ -6 dBFS = ceiling -> pressure 127 */
+    f.nVoices = 0;
+    pl_mpe_out_reset(m);
+    n = pl_mpe_out_process(m, &f, 0.00533f, ev, 128); /* handshake */
+    (void)n;
+    f.nVoices = 1;
+    voice_set(&f, 0, 1, 60, 60.0f, 0.0f);
+    n = pl_mpe_out_process(m, &f, 0.00533f, ev, 128); /* start with pressure 127 */
+    {
+        const int p0 = last_pressure_on_ch(ev, n, 2);
+        const int noteIdx = find_event_idx(ev, n, PL_MIDI_NOTE_ON, 2, 60);
+        const int pressIdx = find_event_idx(ev, n, PL_MIDI_CHANNEL_PRESSURE, 2, -1);
+        check(p0 >= 125 && noteIdx >= 0 && pressIdx > noteIdx,
+              "MO8e1 fresh Note-On immediately followed by Pressure ~127", "rms at ceiling");
+    }
+
+    /* Sweep RMS below the -48 dBFS floor in 24 steps. */
+    {
+        int prev = 128;
+        int monotonic = 1;
+        int steps = 0;
+        int sawZero = 0;
+        int maxStep = 0;
+        for (i = 1; i <= 24; ++i) {
+            const float t = (float)i / 24.0f;
+            const float rms = 0.5f * powf(10.0f, (-58.0f * t) / 20.0f);
+            f.rms = rms;
+            n = pl_mpe_out_process(m, &f, 0.0055f, ev, 128);
+            {
+                const int p = last_pressure_on_ch(ev, n, 2);
+                if (p >= 0) {
+                    ++steps;
+                    if (p > prev) monotonic = 0;
+                    if (prev - p > maxStep) maxStep = prev - p;
+                    prev = p;
+                    if (p == 0) sawZero = 1;
+                }
+            }
+        }
+        check(steps >= 12 && monotonic && sawZero && maxStep <= 20,
+              "MO8e2 RMS sweep steps Pressure 127 -> 0 monotonically",
+              "smooth 5 ms cadence updates, zero below floor");
+    }
+
+    /* 5 ms cadence: 4 x 1.2 ms blocks accumulate, the 5th emits the change. */
+    {
+        int emittedEarly = 0;
+        int emittedLate = 0;
+        int t;
+        /* Re-open the gate and establish a known pressure. */
+        f.rms = 0.25f;
+        n = pl_mpe_out_process(m, &f, 0.006f, ev, 128);
+        (void)n;
+        f.rms = 0.05f; /* clearly different pressure */
+        for (t = 0; t < 4; ++t) {
+            n = pl_mpe_out_process(m, &f, 0.0012f, ev, 128);
+            emittedEarly += count_channel_pressure(ev, n, 2);
+        }
+        for (t = 0; t < 2 && emittedLate == 0; ++t) {
+            n = pl_mpe_out_process(m, &f, 0.0012f, ev, 128);
+            emittedLate += count_channel_pressure(ev, n, 2);
+        }
+        check(emittedEarly == 0 && emittedLate == 1, "MO8e3 pressure updates at 5 ms cadence",
+              "no early emit, then one emit");
+    }
+    pl_mpe_out_destroy(&m);
+}
+
+static void test_mo8_cold_start(void)
+{
+    PL_MpeOut* m = pl_mpe_out_create();
+    PL_MpeFrame f;
+    PL_MidiEvent ev[128];
+    int i, n, t;
+
+    printf("\n[MO8f] Cold-Start Silence Has No Phantom Chord\n");
+    if (m == NULL) {
+        check(0, "MO8f create", "pl_mpe_out_create failed");
+        return;
+    }
+
+    /* Scale-like frames: audio-gated, input silent/unvoiced, but pool voices
+     * flagged active (stale Voronoi/confirmation state). */
+    frame_default(&f, PL_MIDI_OUT_MODE_VOICES_MPE, 1);
+    f.voiced = 0;
+    f.rms = 0.0f;
+    f.nVoices = 4;
+    for (i = 0; i < 4; ++i)
+        voice_set(&f, i, 1, 60 + i, (float)(60 + i), 0.0f);
+    pl_mpe_out_reset(m);
+    {
+        int noteOns = 0;
+        for (t = 0; t < 20; ++t) { /* 20 x 10 ms = 200 ms of silence */
+            n = pl_mpe_out_process(m, &f, 0.010f, ev, 128);
+            noteOns += count_type(ev, n, PL_MIDI_NOTE_ON);
+        }
+        check(noteOns == 0, "MO8f1 200 ms silent scale frames emit 0 Note-Ons",
+              "hangover initialized to 150 ms, gateActive required");
+    }
+
+    /* Once the gate opens, notes start normally. */
+    f.voiced = 1;
+    f.rms = 0.25f;
+    n = pl_mpe_out_process(m, &f, 0.010f, ev, 128);
+    check(count_type(ev, n, PL_MIDI_NOTE_ON) == 4, "MO8f2 gate open starts all 4 voices",
+          "voiced + level gate");
+    pl_mpe_out_destroy(&m);
+
+    /* Fresh create (no explicit reset) behaves the same. */
+    m = pl_mpe_out_create();
+    if (m == NULL) return;
+    f.voiced = 0;
+    f.rms = 0.0f;
+    {
+        int noteOns = 0;
+        for (t = 0; t < 20; ++t) {
+            n = pl_mpe_out_process(m, &f, 0.010f, ev, 128);
+            noteOns += count_type(ev, n, PL_MIDI_NOTE_ON);
+        }
+        check(noteOns == 0, "MO8f3 fresh create: 200 ms silence emits 0 Note-Ons",
+              "runtime_reset hangover guard");
+    }
+    pl_mpe_out_destroy(&m);
+}
+
 /* --- main ----------------------------------------------------------------- */
 
 int main(void)
 {
-    printf("PitchLab WP-87a MPE-Out tests (MO1..MO7)\n");
+    printf("PitchLab WP-87a MPE-Out tests (MO1..MO8)\n");
 
     test_mo1();
     test_mo2();
@@ -1067,6 +1495,13 @@ int main(void)
     test_mo7_custom_choir(1024);
     test_mo7_fixed_stack();
     test_mo7_freeze();
+
+    test_mo8_sweep_free();
+    test_mo8_sweep_harmony();
+    test_mo8_onset_retrigger();
+    test_mo8_bend_rail();
+    test_mo8_pressure();
+    test_mo8_cold_start();
 
     printf("\nSUMMARY: %d failure(s)\n", g_failures);
     return g_failures ? 1 : 0;

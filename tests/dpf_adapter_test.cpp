@@ -3077,9 +3077,11 @@ void testDpf22MpeOut()
     bool sawCc74 = false;
     bool sawBendE1toE4 = false;
     bool sawNoteOn91to94 = false;
+    bool sawPressureD1toD4 = false;
     bool noteOnOtherChannel = false;
     bool rpnIsThreeByte = true;
     bool bendIsThreeByte = true;
+    bool pressureIsTwoByte = true;
 
     for (int b = 0; b < 420; ++b) {
         for (int i = 0; i < kBlock; ++i)
@@ -3113,6 +3115,10 @@ void testDpf22MpeOut()
                 if (me.size != 3) bendIsThreeByte = false;
                 if (st >= 0xE1 && st <= 0xE4) sawBendE1toE4 = true;
             }
+            else if (hi == 0xD0) {
+                if (me.size != 2) pressureIsTwoByte = false;
+                if (st >= 0xD1 && st <= 0xD4) sawPressureD1toD4 = true;
+            }
             else if (hi == 0x90 && me.data[2] != 0) {
                 if (st >= 0x91 && st <= 0x94)
                     sawNoteOn91to94 = true;
@@ -3125,8 +3131,10 @@ void testDpf22MpeOut()
     check(sawRpn && rpnIsThreeByte, "DPF22f: RPN/MCM handshake as 3-byte 0xB0 messages");
     check(sawCc74, "DPF22g: CC74 timbre on member channels 2..5");
     check(sawBendE1toE4 && bendIsThreeByte, "DPF22h: 3-byte member pitch bends on 0xE1..0xE4");
-    check(sawNoteOn91to94, "DPF22i: member Note-Ons on 0x91..0x94");
-    check(!noteOnOtherChannel, "DPF22j: no Note-On outside member channels 2..5 (Ch 1 is master)");
+    check(sawPressureD1toD4 && pressureIsTwoByte,
+          "DPF22i: 2-byte Channel Pressure on 0xD1..0xD4 member channels");
+    check(sawNoteOn91to94, "DPF22j: member Note-Ons on 0x91..0x94");
+    check(!noteOnOtherChannel, "DPF22k: no Note-On outside member channels 2..5 (Ch 1 is master)");
 }
 
 } // namespace
