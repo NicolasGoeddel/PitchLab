@@ -5,6 +5,7 @@
  */
 
 #include "pl_transient_bypass.h"
+#include "pl_psync.h"
 #include "pl_sibilant_feat.h"
 
 #include <stdlib.h>
@@ -12,8 +13,8 @@
 #include <math.h>
 
 #define PL_TB_PI           ( 3.14159265358979323846 )
-#define PL_TB_RING_SIZE    ( 32768 )
-#define PL_TB_RING_MASK    ( PL_TB_RING_SIZE - 1 )
+#define PL_TB_RING_MIN_SIZE (32768)
+#define PL_TB_RING_MAX_SIZE (262144)
 #define PL_TB_HP_HZ        ( 2200.0 )
 #define PL_TB_SLOW_TAU_SEC ( 0.060 )
 #define PL_TB_HOLD_SEC     ( 0.014 )
@@ -33,6 +34,8 @@ struct PL_TransientBypass {
 
     float* rawRing;
     float* maskRing;
+    int ringSize;
+    int ringMask;
     long long writePos;
 
     /* Gemeinsamer Vollraten-Zischlaut-Merker (HP ~2.2 kHz, LP 850 Hz). */
@@ -81,17 +84,53 @@ static void tb_update_rates(PL_TransientBypass* tb, double sr, int maxBlock)
     }
 }
 
+static int tb_required_ring_size(double sr, int maxBlock)
+{
+    int minNeed, sz;
+    if (!(sr > 0.0)) sr = 48000.0;
+    if (maxBlock < 1) maxBlock = 128;
+    /* Max Pitch-Sync FFT window (200 ms) + 20 ms Lookahead/safety margin
+     * + maxBlock + 16 samples. */
+    minNeed = pl_psync_nominal_latency(200, sr) + (int)(0.020 * sr + 0.5) + maxBlock + 16;
+    sz = PL_TB_RING_MIN_SIZE;
+    while (sz < minNeed && sz < PL_TB_RING_MAX_SIZE)
+        sz <<= 1;
+    return sz;
+}
+
+static int tb_ensure_rings(PL_TransientBypass* tb, double sr, int maxBlock)
+{
+    const int needSize = tb_required_ring_size(sr, maxBlock);
+    float* nr;
+    float* nm;
+
+    if (tb == NULL) return -1;
+    if (tb->rawRing != NULL && tb->maskRing != NULL && needSize <= tb->ringSize) return 0;
+
+    nr = (float*)calloc((size_t)needSize, sizeof(float));
+    nm = (float*)calloc((size_t)needSize, sizeof(float));
+    if (nr == NULL || nm == NULL) {
+        free(nr);
+        free(nm);
+        return -1;
+    }
+
+    free(tb->rawRing);
+    free(tb->maskRing);
+    tb->rawRing = nr;
+    tb->maskRing = nm;
+    tb->ringSize = needSize;
+    tb->ringMask = needSize - 1;
+    return 0;
+}
+
 PL_TransientBypass* pl_transient_bypass_create(double sampleRate, int maxBlock)
 {
     PL_TransientBypass* tb = (PL_TransientBypass*)calloc(1, sizeof(*tb));
     if (tb == NULL)
         return NULL;
 
-    tb->rawRing  = (float*)calloc((size_t)PL_TB_RING_SIZE, sizeof(float));
-    tb->maskRing = (float*)calloc((size_t)PL_TB_RING_SIZE, sizeof(float));
-    if (tb->rawRing == NULL || tb->maskRing == NULL) {
-        free(tb->rawRing);
-        free(tb->maskRing);
+    if (tb_ensure_rings(tb, sampleRate, maxBlock) != 0) {
         free(tb);
         return NULL;
     }
@@ -118,6 +157,7 @@ void pl_transient_bypass_prepare(PL_TransientBypass* tb, double sampleRate,
 {
     if (tb == NULL)
         return;
+    (void)tb_ensure_rings(tb, sampleRate, maxBlock);
     tb_update_rates(tb, sampleRate, maxBlock);
     pl_transient_bypass_reset(tb);
 }
@@ -126,10 +166,10 @@ void pl_transient_bypass_reset(PL_TransientBypass* tb)
 {
     if (tb == NULL || !tb->prepared)
         return;
-    if (tb->rawRing != NULL)
-        memset(tb->rawRing, 0, (size_t)PL_TB_RING_SIZE * sizeof(float));
-    if (tb->maskRing != NULL)
-        memset(tb->maskRing, 0, (size_t)PL_TB_RING_SIZE * sizeof(float));
+    if (tb->rawRing != NULL && tb->ringSize > 0)
+        memset(tb->rawRing, 0, (size_t)tb->ringSize * sizeof(float));
+    if (tb->maskRing != NULL && tb->ringSize > 0)
+        memset(tb->maskRing, 0, (size_t)tb->ringSize * sizeof(float));
     tb->writePos     = 0;
     pl_sibilant_feat_reset(&tb->sib);
     tb->slowRms      = 0.0f;
@@ -161,7 +201,7 @@ int pl_transient_bypass_push(PL_TransientBypass* tb,
     int delay, lookahead;
     int anyEnv = 0;
 
-    if (tb == NULL || !tb->prepared || in == NULL || nSamples <= 0) {
+    if (tb == NULL || !tb->prepared || tb->ringSize <= 0 || in == NULL || nSamples <= 0) {
         if (rawOut != NULL && nSamples > 0)
             memset(rawOut, 0, (size_t)nSamples * sizeof(float));
         if (envOut != NULL && nSamples > 0)
@@ -171,8 +211,7 @@ int pl_transient_bypass_push(PL_TransientBypass* tb,
 
     delay = motorDelaySamples;
     if (delay < 0) delay = 0;
-    if (delay > PL_TB_RING_SIZE - nSamples - 4)
-        delay = PL_TB_RING_SIZE - nSamples - 4;
+    if (delay > tb->ringSize - nSamples - 4) delay = tb->ringSize - nSamples - 4;
 
     lookahead = tb->preFadeSamples;
     if (lookahead > delay)
@@ -244,12 +283,10 @@ int pl_transient_bypass_push(PL_TransientBypass* tb,
     /* 2. In den Ring schreiben + latenz-/lookahead-ausgerichtete Ausgabe. */
     for (i = 0; i < nSamples; ++i) {
         const float x = isfinite(in[i]) ? in[i] : 0.0f;
-        const int wIdx = (int)(tb->writePos & (long long)PL_TB_RING_MASK);
-        const int rRawIdx = (int)((tb->writePos - (long long)delay)
-                                  & (long long)PL_TB_RING_MASK);
-        const int rMaskIdx = (int)((tb->writePos - (long long)delay
-                                    + (long long)lookahead)
-                                   & (long long)PL_TB_RING_MASK);
+        const int wIdx = (int)(tb->writePos & (long long)tb->ringMask);
+        const int rRawIdx = (int)((tb->writePos - (long long)delay) & (long long)tb->ringMask);
+        const int rMaskIdx = (int)((tb->writePos - (long long)delay + (long long)lookahead) &
+                                   (long long)tb->ringMask);
         float tgt;
 
         /* Erst schreiben, dann lesen: bei delay <= lookahead zeigt rMaskIdx

@@ -28,6 +28,7 @@
 #include "pl_freeze.h"
 #include "pl_harmony.h"
 #include "pl_params.h"
+#include "pl_poly_engine.h"
 #include "pl_pitch_detect.h"
 #include "pl_poly_engine.h"
 
@@ -573,14 +574,16 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
     }
 
     {
+        const double sr = vizSampleRate();
         const int motor = static_cast<int>(values[PL_PARAM_ENGINE_MOTOR] + 0.5f);
         const char* name = choiceLabel(PL_PARAM_ENGINE_MOTOR);
         std::snprintf(v4, sizeof(v4), "%s", name);
         if (motor == 4)
         {
             const int f = static_cast<int>(values[PL_PARAM_FFT_SIZE] + 0.5f);
-            const int n = 1024 << (f < 0 ? 0 : (f > 3 ? 3 : f));
-            std::snprintf(s4, sizeof(s4), "N=%d · Split %.0f Hz", n,
+            const int baseFft = 1024 << (f < 0 ? 0 : (f > 3 ? 3 : f));
+            const int effFft = pl_poly_engine_effective_fft_size(baseFft, sr);
+            std::snprintf(s4, sizeof(s4), "N=%d · Split %.0f Hz", effFft,
                           values[PL_PARAM_MULTIRES_SPLIT_HZ]);
         }
         else if (motor == 2)
@@ -589,7 +592,9 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
         else if (motor == 0)
         {
             const int f = static_cast<int>(values[PL_PARAM_FFT_SIZE] + 0.5f);
-            std::snprintf(s4, sizeof(s4), "N=%d · OS %dx", 1024 << (f < 0 ? 0 : (f > 3 ? 3 : f)),
+            const int baseFft = 1024 << (f < 0 ? 0 : (f > 3 ? 3 : f));
+            const int effFft = pl_poly_engine_effective_fft_size(baseFft, sr);
+            std::snprintf(s4, sizeof(s4), "N=%d · OS %dx", effFft,
                           (values[PL_PARAM_OVERSAMPLING] > 0.5f) ? 8 : 4);
         }
         else

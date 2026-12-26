@@ -70,6 +70,12 @@ void pl_poly_engine_apply_live_params(PL_PolyEngine* eng,
 void pl_poly_engine_apply_build_config(PL_PolyEngine* eng,
                                        const PL_EngineBuildConfig* cfg);
 
+/* Carbon 3 (T3-2): Effective STFT FFT size scaled to sample rate so
+ * physical window length (~ms) and harmonic bin resolution stay consistent
+ * at 88.2/96 kHz (x2) and 176.4/192 kHz (x4), clamped to 16384.
+ * At <= 64 kHz (44.1/48 kHz), returns baseFftSize unchanged (bit-identical). */
+int pl_poly_engine_effective_fft_size(int baseFftSize, double sampleRate);
+
 /* FFT-Groesse/Oversampling der Stimmen-Engines (Nicht-Audio-Thread, wirksam
  * beim naechsten prepare). Default PL_POLY_FFT_SIZE/PL_POLY_OSAMP. */
 void pl_poly_engine_set_fft_size(PL_PolyEngine* eng, int fftSize, int osamp);

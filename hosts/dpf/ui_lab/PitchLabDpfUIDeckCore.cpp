@@ -26,8 +26,10 @@
 #include "pl_chord_detect.h"
 #include "pl_midi_types.h"
 #include "pl_harmony.h"
+#include "pl_multires.h"
 #include "pl_params.h"
 #include "pl_pitch_detect.h"
+#include "pl_poly_engine.h"
 #include "pl_poly_engine.h"
 
 START_NAMESPACE_DISTRHO
@@ -78,12 +80,13 @@ void PitchLabDpfUI::drawDeckEngine(ImVec2 pos, ImVec2 size)
         if (motor == 0 || motor == 4)
         {
             const int fftChoice = static_cast<int>(values[PL_PARAM_FFT_SIZE] + 0.5f);
-            const int nfft = 1024 << (fftChoice < 0 ? 0 : (fftChoice > 3 ? 3 : fftChoice));
-            int nActive = nfft;
+            const int baseFft = 1024 << (fftChoice < 0 ? 0 : (fftChoice > 3 ? 3 : fftChoice));
+            const int effFft = pl_poly_engine_effective_fft_size(baseFft, sr);
+            int nActive = effFft;
             if (motor == 4)
             {
                 const int sc = static_cast<int>(values[PL_PARAM_MULTIRES_SHORT_FFT] + 0.5f);
-                nActive = (sc == 0) ? ((sr > 50000.0) ? 2048 : 1024) : (512 << (sc - 1));
+                nActive = pl_multires_resolve_short_fft(effFft, sc, sr);
             }
             const float lobe = 4.0f * static_cast<float>(sr)
                              / static_cast<float>(std::max(64, nActive));

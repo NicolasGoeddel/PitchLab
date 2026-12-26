@@ -8,6 +8,9 @@
 #   Worst-Block 0.033 dB bei ca. -80 dBFS (unhoerbar); Hashe neu gemessen.
 # Carbon 2 (T2-2): Voice-0-Allpass-Bypass in Mono-Modi (voiceCeiling == 1).
 #   Nur mono_unity und mono_seven aktualisiert; poly_midi und mix_drywet 0 Diff.
+# Carbon 3 (C4 / T3-2b): Sub-Block-Pitch-Bend (<= 128 Samples).
+#   Nur poly_midi block=512 idx=2,3 und block=1024 idx=1 aktualisiert;
+#   mono_unity, mono_seven, mix_drywet und poly_midi block=1/64 haben 0 Diff.
 # Format: eine Zeile je Szenario x Blockgroesse x Block:
 #   scenario=<name> block=<n> idx=<i> rms=<double> peak=<double> mean=<double> hash=<8 hex>
 # Szenarien:
@@ -6269,10 +6272,10 @@ scenario=poly_midi block=64 idx=30 rms=0.096119495038450353 peak=0.1409780383110
 scenario=poly_midi block=64 idx=31 rms=0.10248680537994548 peak=0.16554060578346252 mean=-0.015714281580585521 hash=3ec61538
 scenario=poly_midi block=512 idx=0 rms=1.8418526903121271e-05 peak=8.3796294347848743e-05 mean=6.7217972726345276e-06 hash=f424e917
 scenario=poly_midi block=512 idx=1 rms=0.0015434957226028755 peak=0.0031065486837178469 mean=0.0012297282320616887 hash=9dc6e073
-scenario=poly_midi block=512 idx=2 rms=0.081214073647932067 peak=0.15712586045265198 mean=0.0098987741759515302 hash=89487653
-scenario=poly_midi block=512 idx=3 rms=0.085197536714531966 peak=0.16017438471317291 mean=-0.0042939594989093166 hash=9ab669b1
+scenario=poly_midi block=512 idx=2 rms=0.081230227203152636 peak=0.15694938600063324 mean=0.0098816230039915354 hash=a85c0da6
+scenario=poly_midi block=512 idx=3 rms=0.087307646679229967 peak=0.16554060578346252 mean=-0.0054320890606618377 hash=68c645fd
 scenario=poly_midi block=1024 idx=0 rms=0.0010914939962791031 peak=0.0031065486837178469 mean=0.00061822501466716161 hash=8846ac75
-scenario=poly_midi block=1024 idx=1 rms=0.083229640215237516 peak=0.16017438471317291 mean=0.0028024073385211068 hash=9c9ae0e3
+scenario=poly_midi block=1024 idx=1 rms=0.084323706572176596 peak=0.16554060578346252 mean=0.0022247669716648488 hash=39ee566e
 scenario=mix_drywet block=1 idx=0 rms=0 peak=0 mean=0 hash=050c5d1f
 scenario=mix_drywet block=1 idx=1 rms=0 peak=0 mean=0 hash=050c5d1f
 scenario=mix_drywet block=1 idx=2 rms=0 peak=0 mean=0 hash=050c5d1f

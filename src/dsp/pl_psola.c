@@ -98,6 +98,8 @@ struct PL_PsolaVoice {
     int    prepared;
 
     double passMix;          /* 0 = Korn, 1 = Rohsignal                     */
+    double lastGrainDelay; /* synthPos - aPos of last written grain       */
+    double passDelay; /* phase-aligned dry-tap delay during passMix  */
     double passCoef;         /* Rampen-Koeffizient pro Sample               */
     int    unityHoldSamples; /* Hysterese-Zaehler fuer stabilen Faktor 1.0  */
     double fadeGain;         /* Einblender nach Reset                       */
@@ -333,6 +335,8 @@ void pl_psola_voice_reset(PL_PsolaVoice* v)
     v->factorTarget = 1.0;
     v->factorCur    = 1.0;
     v->passMix          = 0.0;
+    v->lastGrainDelay = (double)v->targetDelay;
+    v->passDelay = (double)v->targetDelay;
     v->unityHoldSamples = 0;
     v->fadeGain         = 0.0;
     v->fresh        = 1;
@@ -703,7 +707,8 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
          * WICHTIG: aPos ist eine LOKALE Position. Sie wird erst nach dem
          * tatsaechlichen Schreiben eines Korns uebernommen - sonst wuerde sie
          * bei jedem Blockabbruch (Schleifenende) um eine Periode weiterdriften. */
-        targetA = v->synthPos - (double)v->targetDelay;
+        const double effDelay = (v->passMix > 0.0) ? v->passDelay : (double)v->targetDelay;
+        targetA = v->synthPos - effDelay;
         if (!v->anchorValid) {
             aPos = targetA;
         } else {
@@ -756,6 +761,7 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
             v->wsum[rIdx] += (float)w;
         }
 
+        v->lastGrainDelay = v->synthPos - aPos;
         v->synthPos += ps;
         v->lastPeriod = p;
         /* Position erst jetzt uebernehmen (Korn ist geschrieben). */
@@ -771,11 +777,18 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
             && fabs(v->factorCur - 1.0) < 5.0e-4) {
             if (v->unityHoldSamples < holdThresh)
                 v->unityHoldSamples += nSamples;
-        } else if (fabs(v->factorCur - 1.0) > 2.0e-3
-                   || fabs(v->factorTarget - 1.0) > 2.0e-3) {
+        } else {
             v->unityHoldSamples = 0;
         }
         wantPass = (v->unityHoldSamples >= holdThresh) ? 1.0 : 0.0;
+        if (v->passMix <= 0.0) {
+            double pd = v->lastGrainDelay;
+            const double maxPd = (double)(v->inRingLen - v->maxBlock - 8);
+            if (!isfinite(pd) || pd < 0.0) pd = (double)v->targetDelay;
+            if (maxPd > 0.0 && pd > maxPd) pd = maxPd;
+            if (fabs(pd - (double)v->targetDelay) < 1.0e-6) pd = (double)v->targetDelay;
+            v->passDelay = pd;
+        }
 
         for (i = 0; i < nSamples; ++i) {
             const long long oi = v->readAbs + i;
@@ -802,8 +815,8 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
                 grain[ch] = (w > 1.0e-6f) ? (v->outAcc[ch][rIdx] / w) : 0.0f;
 
             for (ch = 0; ch < v->nChannels; ++ch) {
-                const double dry = (double)psola_read_in(
-                    v, ch, v->inRing[ch], (double)oi - (double)v->targetDelay);
+                const double dry =
+                    (double)psola_read_in(v, ch, v->inRing[ch], (double)oi - v->passDelay);
                 double val = (1.0 - v->passMix) * (double)grain[ch]
                            + v->passMix * dry;
                 val *= v->fadeGain;

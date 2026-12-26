@@ -10,7 +10,9 @@
 #include "pl_fft.h"
 #include "pl_formant.h"
 #include "pl_lpc.h"
+#include "pl_multires.h"
 #include "pl_params.h"
+#include "pl_poly_engine.h"
 #include "pl_humanize.h"
 #include "pl_voice_char.h"
 
@@ -62,7 +64,8 @@ void DpfVizStage::drawSpectrum(DpfVizHost& host, ImVec2 pos, ImVec2 size,
     /* Bin grid (optional). */
     {
         const int fftChoice = static_cast<int>(host.vizParam(PL_PARAM_FFT_SIZE) + 0.5f);
-        int nfft = 1024 << (fftChoice < 0 ? 0 : (fftChoice > 3 ? 3 : fftChoice));
+        const int baseFft = 1024 << (fftChoice < 0 ? 0 : (fftChoice > 3 ? 3 : fftChoice));
+        int nfft = pl_poly_engine_effective_fft_size(baseFft, sr);
         if (nfft < 256) nfft = 256;
         if (binsMode_ == 2)
         {
@@ -82,12 +85,7 @@ void DpfVizStage::drawSpectrum(DpfVizHost& host, ImVec2 pos, ImVec2 size,
         if (motor == 4)
         {
             const int sc = static_cast<int>(host.vizParam(PL_PARAM_MULTIRES_SHORT_FFT) + 0.5f);
-            if (sc == 0)
-                nActive = (sr > 50000.0) ? 2048 : 1024;
-            else
-                nActive = 512 << (sc - 1);
-            if (nActive >= nfft)
-                nActive = nfft / 2;
+            nActive = pl_multires_resolve_short_fft(nfft, sc, sr);
         }
         const float lobeHz = 4.0f * static_cast<float>(sr)
                            / static_cast<float>(std::max(64, nActive));
@@ -251,13 +249,14 @@ void DpfVizStage::drawSpectrum(DpfVizHost& host, ImVec2 pos, ImVec2 size,
 
     char hud[160];
     const int fftChoice = static_cast<int>(host.vizParam(PL_PARAM_FFT_SIZE) + 0.5f);
-    const int nfft = 1024 << (fftChoice < 0 ? 0 : (fftChoice > 3 ? 3 : fftChoice));
+    const int baseFft = 1024 << (fftChoice < 0 ? 0 : (fftChoice > 3 ? 3 : fftChoice));
+    const int nfft = pl_poly_engine_effective_fft_size(baseFft, sr);
     const char* motorName = pl_params_choice_label(PL_PARAM_ENGINE_MOTOR, motor);
     if (motorName == nullptr) motorName = "?";
     if (motor == 4)
     {
         const int sc = static_cast<int>(host.vizParam(PL_PARAM_MULTIRES_SHORT_FFT) + 0.5f);
-        int nShort = (sc == 0) ? ((sr > 50000.0) ? 2048 : 1024) : (512 << (sc - 1));
+        const int nShort = pl_multires_resolve_short_fft(nfft, sc, sr);
         std::snprintf(hud, sizeof(hud), "%s · N=%d/%d · Split %.0f Hz · Analyzer %d",
                       motorName, nfft, nShort,
                       host.vizParam(PL_PARAM_MULTIRES_SPLIT_HZ), kFftSize);

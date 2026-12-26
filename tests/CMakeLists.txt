@@ -1383,6 +1383,17 @@ add_test(NAME carbon2_mix_sidechain_limiter
     COMMAND pl_carbon2_mix_sidechain_limiter_test)
 
 # ---------------------------------------------------------------------------
+# Carbon Audit Package 3 (C1..C6): Multi-Hop Onsets/MIDI-Out, Dynamic TB Ring,
+# High-SR STFT Scaling, Sub-Block Pitch Bend & PSOLA passMix Alignment.
+# Reines C11, RT-Guard, Label "core".
+# ---------------------------------------------------------------------------
+add_executable(pl_carbon3_test carbon3_test.c)
+target_link_libraries(pl_carbon3_test PRIVATE pl_instance pl_dsp m)
+target_compile_options(pl_carbon3_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_carbon3_test)
+add_test(NAME carbon3 COMMAND pl_carbon3_test)
+
+# ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #
 #   core : Standardlabel fuer JEDEN registrierten Test ausser dem langsamen

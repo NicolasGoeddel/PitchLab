@@ -100,11 +100,27 @@ void pl_pitch_detect_setMaxHz(PL_PitchDetector* d, float maxHz);
  * angewendet. Thread-safe (atomar). */
 void pl_pitch_detect_setResponsiveness(PL_PitchDetector* d, float factor);
 
+/* Maximum per-hop records returned in a single host block (covers up to
+ * 4096 samples @ 48 kHz = 16 hops at 256-sample decimated hop). */
+#define PL_PITCH_DETECT_MAX_BLOCK_HOPS (16)
+
+/* Processes nSamples mono samples and records up to maxHops completed
+ * analysis hops in chronological order into outResults[0..nRecorded-1] and
+ * outFramePos[0..nRecorded-1]. Returns the number of recorded hops
+ * (0..maxHops). If totalProduced != NULL, writes the true total hop count
+ * produced during this block. When more than maxHops occur in a single
+ * block, the last slot holds the final hop with onset latched across all
+ * overflowed hops so no attack trigger is ever lost. Zero allocations. */
+int pl_pitch_detect_process_hops(PL_PitchDetector* d, const float* mono, int nSamples,
+                                 PL_PitchResult* outResults, int* outFramePos, int maxHops,
+                                 int* totalProduced);
+
 /* Analyse. Verarbeitet nSamples Mono-Samples (Host-Rate). Gibt die Anzahl
  * der in diesem Block abgeschlossenen Analyseframes zurueck (0 = keiner).
  * Wenn mindestens ein Frame fertig wurde, ist *result gefuellt und *framePos
  * enthaelt den Host-Sample-Index des letzten Frames innerhalb des Blocks
- * [0..nSamples-1]. Bei 0 bleiben result/framePos unveraendert. */
+ * [0..nSamples-1]; onset wird ueber alle Hops des Blocks gelatcht. Bei 0
+ * bleiben result/framePos unveraendert. */
 int pl_pitch_detect_process(PL_PitchDetector* d,
                             const float* mono,
                             int nSamples,

@@ -506,9 +506,9 @@ void pl_poly_swap_prepare(PL_PolySwap* s, double sampleRate, int nChannels,
         {
             PL_PolyEngine* na = build_engine(s, s->fftSize, s->osamp,
                                              startMotor);
-            const int lat = (na != NULL)
-                ? pl_poly_engine_get_latency(na)
-                : pl_latency_samples(s->fftSize);
+            const int lat = (na != NULL) ? pl_poly_engine_get_latency(na)
+                                         : pl_latency_samples(pl_poly_engine_effective_fft_size(
+                                               s->fftSize, s->sampleRate));
             PL_POLY_ACTIVE_STORE(s, na);
             s->prepared = (na != NULL);
             s->activeSeenGen = atomic_load_explicit(&s->paramGen,

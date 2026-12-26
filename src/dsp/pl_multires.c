@@ -41,14 +41,13 @@ struct PL_MultiresVoice {
     double glideSec;
 };
 
-static int clamp_pow2_1024_8192(int fftSize)
+static int clamp_pow2_1024_16384(int fftSize)
 {
     int p = 1024;
     if (fftSize <= 1024)
         return 1024;
-    if (fftSize >= 8192)
-        return 8192;
-    while (p < fftSize && p < 8192)
+    if (fftSize >= 16384) return 16384;
+    while (p < fftSize && p < 16384)
         p <<= 1;
     return p;
 }
@@ -94,12 +93,12 @@ static void split_band_bounds(float splitHz, float* loOut, float* hiOut)
 
 int pl_multires_nominal_latency(int fftSize)
 {
-    return clamp_pow2_1024_8192(fftSize);
+    return clamp_pow2_1024_16384(fftSize);
 }
 
 int pl_multires_resolve_short_fft(int fftLong, int shortChoice, double sampleRate)
 {
-    int resolvedLong = clamp_pow2_1024_8192(fftLong);
+    int resolvedLong = clamp_pow2_1024_16384(fftLong);
     int target;
 
     if (!isfinite(sampleRate) || sampleRate <= 0.0)
@@ -117,7 +116,12 @@ int pl_multires_resolve_short_fft(int fftLong, int shortChoice, double sampleRat
         break;
     case PL_MULTIRES_SHORT_AUTO:
     default:
-        target = (sampleRate > 50000.0) ? 2048 : 1024;
+        if (sampleRate > 128000.0)
+            target = 4096;
+        else if (sampleRate > 50000.0)
+            target = 2048;
+        else
+            target = 1024;
         break;
     }
 
@@ -158,7 +162,7 @@ PL_MultiresVoice* pl_multires_voice_create_ex(int nChannels,
     if (v == NULL)
         return NULL;
 
-    v->fftLong    = clamp_pow2_1024_8192(fftSize);
+    v->fftLong = clamp_pow2_1024_16384(fftSize);
     v->fftShort   = pl_multires_resolve_short_fft(v->fftLong, shortChoice, sampleRate);
     v->osamp      = osamp;
     v->nChannels  = nChannels;

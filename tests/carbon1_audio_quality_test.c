@@ -502,7 +502,7 @@ static double q3_transparency_db(int motor, int blk)
     }
     for (i = 0; i < n; ++i)
         in[i] = (float)(0.3 * sin(2.0 * PI * 1000.0 * (double)i / (double)SR));
-    q3_render(motor, in, out, n, blk, 1.0f, 400.0f, &lat);
+    q3_render(motor, in, out, n, blk, 1.0f, 320.0f, &lat);
     for (i = SR / 2; i < n; ++i) {
         const double d = (double)out[i] - (double)in[i - lat];
         num += d * d;

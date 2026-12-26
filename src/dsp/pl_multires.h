@@ -45,7 +45,7 @@ typedef enum {
 
 typedef struct PL_MultiresVoice PL_MultiresVoice;
 
-/* Nominal-Latenz in Samples (= clamp_pow2(fftSize, 1024, 8192)). */
+/* Nominal-Latenz in Samples (= clamp_pow2(fftSize, 1024, 16384)). */
 int pl_multires_nominal_latency(int fftSize);
 
 /* Reine C11-Helfer (Paket F.1c): bestimmen effektive Short-FFT (immer < fftLong)

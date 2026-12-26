@@ -818,205 +818,213 @@ static void chunk_run_analysis(PL_Instance* s, PL_ChunkCtx* c,
     (void)outEvents;
     (void)maxOutEvents;
     (void)nOutEvents;
-/* WP-33/WP-46 Schritt 6: Der Audio-Thread FORDERT nur an (atomar,
- * allokationsfrei) - er baut nichts. Ein Kanalwunsch bleibt im Poly-Pfad
- * latent; die aktive Engine laeuft unveraendert weiter. */
-pl_instance_request_channels(s, pl_inst_clamp(nIn, 1, PL_INSTANCE_MAX_CHANNELS));
+    PL_PitchResult hopRes[PL_PITCH_DETECT_MAX_BLOCK_HOPS];
+    int hopPos[PL_PITCH_DETECT_MAX_BLOCK_HOPS];
+    int nHops = 0;
+    /* WP-33/WP-46 Schritt 6: Der Audio-Thread FORDERT nur an (atomar,
+     * allokationsfrei) - er baut nichts. Ein Kanalwunsch bleibt im Poly-Pfad
+     * latent; die aktive Engine laeuft unveraendert weiter. */
+    pl_instance_request_channels(s, pl_inst_clamp(nIn, 1, PL_INSTANCE_MAX_CHANNELS));
 
-/* ---- P3 / Dual-Input: Detection input_1, Referenz auf input_2 ----
- * Router-Plan (WP-43) wird hier DURCHGESETZT: der Audio-Thread fuehrt nur
- * die Analysezweige aus, die der Plan nutzt.
- *   det1_used -> Detektor 1 (input_1)          (alle vier Altmodi: 1)
- *   det2_used -> Detektor 2 (input_2)          (nur REFERENCE)
- *   reft_used -> Reference-Tracking            (nur REFERENCE)
- * In FREE/MIDI_MONO/MIDI_POLY laufen Detektor 2 und Reference-Tracking
- * damit nicht mehr ungenutzt mit (Leerlauf-CPU). Die Altmodi bleiben
- * bit-identisch, weil ihre Ergebnisse dort nie gelesen wurden. */
-if (s->detector != NULL && s->monoScratch != NULL
-    && in[0] != NULL && s->blockPlan.det1_used) {
-    const int procN = pl_inst_min(nSamples, s->monoScratchCap);
-    const int det2On = (s->blockPlan.det2_used != 0)
-                       && s->refDetector != NULL && s->refScratch != NULL;
-    const int reftOn = (s->blockPlan.reft_used != 0) && s->refTrack != NULL;
-    const float* c1 = (nIn > 1) ? in[1] : NULL;
-    int refActive = 0;
-    PL_PitchResult res;
-    int framePos = procN;
-    int produced;
-    int i;
+    /* ---- P3 / Dual-Input: Detection input_1, Referenz auf input_2 ----
+     * Router-Plan (WP-43) wird hier DURCHGESETZT: der Audio-Thread fuehrt nur
+     * die Analysezweige aus, die der Plan nutzt.
+     *   det1_used -> Detektor 1 (input_1)          (alle vier Altmodi: 1)
+     *   det2_used -> Detektor 2 (input_2)          (nur REFERENCE)
+     *   reft_used -> Reference-Tracking            (nur REFERENCE)
+     * In FREE/MIDI_MONO/MIDI_POLY laufen Detektor 2 und Reference-Tracking
+     * damit nicht mehr ungenutzt mit (Leerlauf-CPU). Die Altmodi bleiben
+     * bit-identisch, weil ihre Ergebnisse dort nie gelesen wurden. */
+    if (s->detector != NULL && s->monoScratch != NULL && in[0] != NULL && s->blockPlan.det1_used) {
+        const int procN = pl_inst_min(nSamples, s->monoScratchCap);
+        const int det2On =
+            (s->blockPlan.det2_used != 0) && s->refDetector != NULL && s->refScratch != NULL;
+        const int reftOn = (s->blockPlan.reft_used != 0) && s->refTrack != NULL;
+        const float* c1 = (nIn > 1) ? in[1] : NULL;
+        int refActive = 0;
+        PL_PitchResult res;
+        int framePos = procN;
+        int produced = 0;
+        int i;
 
-    /* Zustandsreste: sobald ein Zweig weggeschaltet wird, seinen Zustand
-     * einmalig verwerfen, damit ein spaeterer Moduswechsel nichts
-     * Veraltetes als "aktuell" anzeigt. Rein allokations-/lockfrei. */
-    if (!det2On && s->routeDet2Prev && s->refDetector != NULL)
-        pl_pitch_detect_reset(s->refDetector);
-    if (!reftOn && s->routeReftPrev && s->refTrack != NULL)
-        pl_reference_track_reset(s->refTrack);
-    s->routeDet2Prev = det2On;
-    s->routeReftPrev = reftOn;
+        memset(&res, 0, sizeof(res));
+        res.midiNote = -1;
 
-    if (reftOn)
-        refActive = pl_reference_track_update_activity(s->refTrack, c1,
-                                                      procN);
+        /* Zustandsreste: sobald ein Zweig weggeschaltet wird, seinen Zustand
+         * einmalig verwerfen, damit ein spaeterer Moduswechsel nichts
+         * Veraltetes als "aktuell" anzeigt. Rein allokations-/lockfrei. */
+        if (!det2On && s->routeDet2Prev && s->refDetector != NULL)
+            pl_pitch_detect_reset(s->refDetector);
+        if (!reftOn && s->routeReftPrev && s->refTrack != NULL)
+            pl_reference_track_reset(s->refTrack);
+        s->routeDet2Prev = det2On;
+        s->routeReftPrev = reftOn;
 
-    {
-        const float* detIn = c->engMonoIn;
-        const int detLive = (c->freezeStateNow == PL_FREEZE_STATE_RECORDING)
-                            || (c->freezeFollowLive != 0);
-        if (detLive && s->liveDryScratch != NULL
-            && s->liveDryScratchCap >= procN) {
-            detIn = s->liveDryScratch;
+        if (reftOn) refActive = pl_reference_track_update_activity(s->refTrack, c1, procN);
+
+        {
+            const float* detIn = c->engMonoIn;
+            const int detLive =
+                (c->freezeStateNow == PL_FREEZE_STATE_RECORDING) || (c->freezeFollowLive != 0);
+            if (detLive && s->liveDryScratch != NULL && s->liveDryScratchCap >= procN) {
+                detIn = s->liveDryScratch;
+            }
+            if (detIn == NULL || s->freezeScratchCap < procN) {
+                const float* c0 = in[0];
+                for (i = 0; i < procN; ++i)
+                    s->monoScratch[i] = pl_inst_audio_sanitize(c0[i]);
+                detIn = s->monoScratch;
+            }
+            nHops = pl_pitch_detect_process_hops(s->detector, detIn, procN, hopRes, hopPos,
+                                                 PL_PITCH_DETECT_MAX_BLOCK_HOPS, &produced);
+            c->detFramesProduced = produced;
+            if (nHops > 0) {
+                int h;
+                int anyOnset = 0;
+                res = hopRes[nHops - 1];
+                framePos = hopPos[nHops - 1];
+                for (h = 0; h < nHops; ++h)
+                    if (hopRes[h].onset) anyOnset = 1;
+                res.onset = anyOnset;
+            }
         }
-        if (detIn == NULL || s->freezeScratchCap < procN) {
-            const float* c0 = in[0];
-            for (i = 0; i < procN; ++i)
-                s->monoScratch[i] = pl_inst_audio_sanitize(c0[i]);
-            detIn = s->monoScratch;
-        }
-        produced = pl_pitch_detect_process(s->detector, detIn,
-                                            procN, &res, &framePos);
-        c->detFramesProduced = produced;
-    }
 
-    if (det2On) {
-        const int refN = pl_inst_min(nSamples, s->refScratchCap);
-        if (c1 != NULL) {
-            for (i = 0; i < refN; ++i)
-                s->refScratch[i] = pl_inst_audio_sanitize(c1[i]);
+        if (det2On) {
+            const int refN = pl_inst_min(nSamples, s->refScratchCap);
+            if (c1 != NULL) {
+                for (i = 0; i < refN; ++i)
+                    s->refScratch[i] = pl_inst_audio_sanitize(c1[i]);
+            } else {
+                for (i = 0; i < refN; ++i)
+                    s->refScratch[i] = 0.0f;
+            }
+            pl_pitch_detect_process(s->refDetector, s->refScratch, refN, NULL, NULL);
+            atomic_fetch_add_explicit(&s->det2Runs, 1ull, memory_order_relaxed);
+        }
+
+        if (reftOn) {
+            const PL_PitchResult* mres = pl_pitch_detect_last(s->detector);
+            const PL_PitchResult* rres = det2On ? pl_pitch_detect_last(s->refDetector) : NULL;
+            float mainF0 = (mres != NULL) ? mres->f0Fast : 0.0f;
+            int mainVoiced = (mres != NULL) ? mres->voiced : 0;
+            /* WP-114b: Sidechain follows Input 2 against the frozen source
+             * f0 while Pitch Follow = Live Input feeds the live mic to the
+             * main detector. */
+            if (c->freezeFollowLive && c->srcBlock == PL_SRC_REFERENCE &&
+                s->freezeCapturedF0 > 20.0f) {
+                mainF0 = s->freezeCapturedF0;
+                mainVoiced = 1;
+            }
+            pl_reference_track_set_glide_ms(s->refTrack, pl_inst_bget(s, PL_PARAM_GLIDE_MS));
+            pl_reference_track_set_f0(s->refTrack, mainF0, mainVoiced,
+                                      (rres != NULL) ? rres->f0Fast : 0.0f,
+                                      (rres != NULL) ? rres->voiced : 0);
+            /* WP-40: Referenz-Tracking-Ergebnis geht in den Frame, nicht
+             * mehr als versteckter Resolver-Zustand. */
+            s->frame.refFactor = pl_reference_track_get_factor(s->refTrack);
+            s->frame.refEverValid = pl_reference_track_factor_ever_valid(s->refTrack);
+
+            atomic_store_explicit(&s->uiRefActive, refActive, memory_order_relaxed);
+            atomic_store_explicit(&s->uiRefValid, pl_reference_track_factor_valid(s->refTrack),
+                                  memory_order_relaxed);
+            atomic_store_explicit(&s->uiRefEver, pl_reference_track_factor_ever_valid(s->refTrack),
+                                  memory_order_relaxed);
+            if (rres != NULL) {
+                atomic_store_explicit(&s->uiRefF0, rres->f0, memory_order_relaxed);
+                atomic_store_explicit(&s->uiRefNote, rres->midiNote, memory_order_relaxed);
+                atomic_store_explicit(&s->uiRefCents, rres->cents, memory_order_relaxed);
+                atomic_store_explicit(&s->uiRefVoiced, rres->voiced, memory_order_relaxed);
+            } else {
+                atomic_store_explicit(&s->uiRefF0, 0.0f, memory_order_relaxed);
+                atomic_store_explicit(&s->uiRefNote, -1, memory_order_relaxed);
+                atomic_store_explicit(&s->uiRefCents, 0.0f, memory_order_relaxed);
+                atomic_store_explicit(&s->uiRefVoiced, 0, memory_order_relaxed);
+            }
+            atomic_fetch_add_explicit(&s->reftRuns, 1ull, memory_order_relaxed);
         } else {
-            for (i = 0; i < refN; ++i)
-                s->refScratch[i] = 0.0f;
-        }
-        pl_pitch_detect_process(s->refDetector, s->refScratch, refN,
-                                NULL, NULL);
-        atomic_fetch_add_explicit(&s->det2Runs, 1ull, memory_order_relaxed);
-    }
-
-    if (reftOn) {
-        const PL_PitchResult* mres = pl_pitch_detect_last(s->detector);
-        const PL_PitchResult* rres = det2On
-            ? pl_pitch_detect_last(s->refDetector) : NULL;
-        float mainF0 = (mres != NULL) ? mres->f0Fast : 0.0f;
-        int mainVoiced = (mres != NULL) ? mres->voiced : 0;
-        /* WP-114b: Sidechain follows Input 2 against the frozen source
-         * f0 while Pitch Follow = Live Input feeds the live mic to the
-         * main detector. */
-        if (c->freezeFollowLive && c->srcBlock == PL_SRC_REFERENCE
-            && s->freezeCapturedF0 > 20.0f) {
-            mainF0 = s->freezeCapturedF0;
-            mainVoiced = 1;
-        }
-        pl_reference_track_set_glide_ms(s->refTrack,
-                                        pl_inst_bget(s, PL_PARAM_GLIDE_MS));
-        pl_reference_track_set_f0(s->refTrack,
-            mainF0, mainVoiced,
-            (rres != NULL) ? rres->f0Fast : 0.0f,
-            (rres != NULL) ? rres->voiced : 0);
-        /* WP-40: Referenz-Tracking-Ergebnis geht in den Frame, nicht
-         * mehr als versteckter Resolver-Zustand. */
-        s->frame.refFactor = pl_reference_track_get_factor(s->refTrack);
-        s->frame.refEverValid =
-            pl_reference_track_factor_ever_valid(s->refTrack);
-
-        atomic_store_explicit(&s->uiRefActive, refActive,
-                              memory_order_relaxed);
-        atomic_store_explicit(&s->uiRefValid,
-            pl_reference_track_factor_valid(s->refTrack),
-            memory_order_relaxed);
-        atomic_store_explicit(&s->uiRefEver,
-            pl_reference_track_factor_ever_valid(s->refTrack),
-            memory_order_relaxed);
-        if (rres != NULL) {
-            atomic_store_explicit(&s->uiRefF0, rres->f0, memory_order_relaxed);
-            atomic_store_explicit(&s->uiRefNote, rres->midiNote, memory_order_relaxed);
-            atomic_store_explicit(&s->uiRefCents, rres->cents, memory_order_relaxed);
-            atomic_store_explicit(&s->uiRefVoiced, rres->voiced, memory_order_relaxed);
-        } else {
+            /* Kein Reference-Zweig (FREE/MIDI_*): Frame-Transport und
+             * UI-Atome auf einen definierten Ruhezustand setzen. Folge:
+             * uiRefF0/uiRefValid/uiRefEver sind dort 0/0/0; die UI zeigt
+             * "Ref: -- (no input)". Kein Zweig liest diese Werte. */
+            s->frame.refFactor = 1.0f;
+            s->frame.refEverValid = 0;
+            atomic_store_explicit(&s->uiRefActive, 0, memory_order_relaxed);
+            atomic_store_explicit(&s->uiRefValid, 0, memory_order_relaxed);
+            atomic_store_explicit(&s->uiRefEver, 0, memory_order_relaxed);
             atomic_store_explicit(&s->uiRefF0, 0.0f, memory_order_relaxed);
             atomic_store_explicit(&s->uiRefNote, -1, memory_order_relaxed);
             atomic_store_explicit(&s->uiRefCents, 0.0f, memory_order_relaxed);
             atomic_store_explicit(&s->uiRefVoiced, 0, memory_order_relaxed);
         }
-        atomic_fetch_add_explicit(&s->reftRuns, 1ull, memory_order_relaxed);
-    } else {
-        /* Kein Reference-Zweig (FREE/MIDI_*): Frame-Transport und
-         * UI-Atome auf einen definierten Ruhezustand setzen. Folge:
-         * uiRefF0/uiRefValid/uiRefEver sind dort 0/0/0; die UI zeigt
-         * "Ref: -- (no input)". Kein Zweig liest diese Werte. */
-        s->frame.refFactor = 1.0f;
-        s->frame.refEverValid = 0;
-        atomic_store_explicit(&s->uiRefActive, 0, memory_order_relaxed);
-        atomic_store_explicit(&s->uiRefValid, 0, memory_order_relaxed);
-        atomic_store_explicit(&s->uiRefEver, 0, memory_order_relaxed);
-        atomic_store_explicit(&s->uiRefF0, 0.0f, memory_order_relaxed);
-        atomic_store_explicit(&s->uiRefNote, -1, memory_order_relaxed);
-        atomic_store_explicit(&s->uiRefCents, 0.0f, memory_order_relaxed);
-        atomic_store_explicit(&s->uiRefVoiced, 0, memory_order_relaxed);
-    }
 
-    if (produced) {
-        /* WP-118b: die Detektor-UI-Atome werden erst am Blockende
-         * gemeinsam mit uiVoiceFactor[] veroeffentlicht. */
+        if (nHops > 0) {
+            /* WP-118b: die Detektor-UI-Atome werden erst am Blockende
+             * gemeinsam mit uiVoiceFactor[] veroeffentlicht. */
 
-        /* WP-40: Analyse-Ergebnis ausschliesslich in den Frame. */
-        s->frame.f0 = res.f0;
-        s->frame.f0Fast = res.f0Fast;
-        s->frame.confidence = res.confidence;
-        s->frame.rms = res.rms;
-        s->frame.cents = res.cents;
-        s->frame.voiced = res.voiced ? 1 : 0;
-        s->frame.midiNote = res.midiNote;
-        s->frame.framePos = framePos;
-        s->frame.produced = 1;
-        c->detOnset = res.onset ? 1 : 0;
+            /* WP-40: Analyse-Ergebnis ausschliesslich in den Frame. */
+            s->frame.f0 = res.f0;
+            s->frame.f0Fast = res.f0Fast;
+            s->frame.confidence = res.confidence;
+            s->frame.rms = res.rms;
+            s->frame.cents = res.cents;
+            s->frame.voiced = res.voiced ? 1 : 0;
+            s->frame.midiNote = res.midiNote;
+            s->frame.framePos = framePos;
+            s->frame.produced = 1;
+            c->detOnset = res.onset ? 1 : 0;
 
-        /* WP-114b: capture source f0 during sampling and keep the live
-         * follow f0 anchored to the last valid voiced frame. */
-        if (res.voiced && isfinite(res.f0) && res.f0 > 20.0f) {
-            s->freezeLastDetF0 = res.f0;
-            s->freezeLiveLastF0 = res.f0;
-            if (c->freezeStateNow == PL_FREEZE_STATE_RECORDING
-                && res.rms > 0.0f) {
-                s->freezeRecLogF0Sum += log2f(res.f0) * res.rms;
-                s->freezeRecLogF0Weight += res.rms;
+            /* WP-114b: capture source f0 during sampling and keep the live
+             * follow f0 anchored to the last valid voiced frame. */
+            {
+                int h;
+                for (h = 0; h < nHops; ++h) {
+                    if (hopRes[h].voiced && isfinite(hopRes[h].f0) && hopRes[h].f0 > 20.0f) {
+                        s->freezeLastDetF0 = hopRes[h].f0;
+                        s->freezeLiveLastF0 = hopRes[h].f0;
+                        if (c->freezeStateNow == PL_FREEZE_STATE_RECORDING &&
+                            hopRes[h].rms > 0.0f) {
+                            s->freezeRecLogF0Sum += log2f(hopRes[h].f0) * hopRes[h].rms;
+                            s->freezeRecLogF0Weight += hopRes[h].rms;
+                        }
+                    }
+                }
+            }
+
+            if (s->midiOut != NULL && !c->doPanic) {
+                const int enabled = pl_inst_bget(s, PL_PARAM_MIDI_OUT_ENABLED) > 0.5f;
+                const float hopSec = pl_pitch_detect_get_hop_seconds(s->detector);
+                int h;
+                for (h = 0; h < nHops; ++h) {
+                    PL_PitchResult mio = hopRes[h];
+                    PL_MidiEvent mevs[8];
+                    int cnt;
+
+                    if (!enabled) {
+                        mio.voiced = 0;
+                        mio.midiNote = -1;
+                    }
+                    cnt = pl_midi_out_process(s->midiOut, &mio, hopSec, mevs, 8);
+                    /* WP-34: MIDI-Out-Puffer (8) ist bei max. 3 Events/Hop nicht
+                     * erreichbar; ein Treffer wird dennoch als Verlust gezaehlt. */
+                    if (cnt >= 8)
+                        atomic_fetch_add_explicit(&s->dropped[PL_EVENT_MIDI_OUT], 1ull,
+                                                  memory_order_relaxed);
+
+                    if (s->midiDelay != NULL) {
+                        const long long emitSample = s->absSample + hopPos[h];
+                        int k;
+                        for (k = 0; k < cnt; ++k)
+                            if (!pl_midi_delay_push(s->midiDelay, emitSample, &mevs[k]))
+                                atomic_fetch_add_explicit(&s->dropped[PL_EVENT_DELAY], 1ull,
+                                                          memory_order_relaxed);
+                    }
+                }
+                atomic_store_explicit(&s->uiMidiNote, pl_midi_out_getActiveNote(s->midiOut),
+                                      memory_order_relaxed);
+                atomic_store_explicit(&s->uiBend14, pl_midi_out_getBend14(s->midiOut),
+                                      memory_order_relaxed);
             }
         }
-
-        if (s->midiOut != NULL && !c->doPanic) {
-            const int enabled =
-                pl_inst_bget(s, PL_PARAM_MIDI_OUT_ENABLED) > 0.5f;
-            PL_PitchResult mio = res;
-            PL_MidiEvent mevs[8];
-            int cnt;
-
-            if (!enabled) {
-                mio.voiced = 0;
-                mio.midiNote = -1;
-            }
-            cnt = pl_midi_out_process(s->midiOut, &mio,
-                    pl_pitch_detect_get_hop_seconds(s->detector), mevs, 8);
-            /* WP-34: MIDI-Out-Puffer (8) ist bei max. 3 Events/Hop nicht
-             * erreichbar; ein Treffer wird dennoch als Verlust gezaehlt. */
-            if (cnt >= 8)
-                atomic_fetch_add_explicit(&s->dropped[PL_EVENT_MIDI_OUT],
-                    1ull, memory_order_relaxed);
-
-            if (s->midiDelay != NULL) {
-                const long long emitSample = s->absSample + framePos;
-                int k;
-                for (k = 0; k < cnt; ++k)
-                    if (!pl_midi_delay_push(s->midiDelay, emitSample,
-                                            &mevs[k]))
-                        atomic_fetch_add_explicit(
-                            &s->dropped[PL_EVENT_DELAY],
-                            1ull, memory_order_relaxed);
-            }
-            atomic_store_explicit(&s->uiMidiNote,
-                pl_midi_out_getActiveNote(s->midiOut), memory_order_relaxed);
-            atomic_store_explicit(&s->uiBend14,
-                pl_midi_out_getBend14(s->midiOut), memory_order_relaxed);
-        }
-    }
 }
 
 /* WP-114b: refresh the live/captured pitch ratio after this block's
@@ -1041,38 +1049,34 @@ if (s->polySwap != NULL) {
          || c->srcBlock == PL_SRC_HARMONY_CHORD
          || ((c->srcBlock == PL_SRC_MIDI_MONO || c->srcBlock == PL_SRC_MIDI_POLY)
              && refBlock != PL_REF_FIXED_A4)) ? 1 : 0;
-    float polyDetF0 = s->frame.f0;
-    int polyDetVoiced = s->frame.voiced ? 1 : 0;
-    if (c->freezeFollowLive) {
+    pl_poly_swap_set_detector_driven(s->polySwap, detDriven);
+    /* Carbon 3 (T1-4): feed every real detector hop chronologically so
+     * octave guard, pause reset, PSOLA onset snap and Wet Attack Swell see
+     * identical hop timing across 128..2048 host buffers. */
+    if (c->freezeFollowLive != 0) {
         /* Der Motor erhaelt immer den durchgehend stimmhaften
          * Freeze-Loop bei der erfassten Quell-f0 - auch bei stillem
          * Live-Mikrofon (kein Voiced-Einbruch im Swell/Motor). */
-        polyDetF0 = s->freezeCapturedF0;
-        polyDetVoiced = 1;
-    }
-    pl_poly_swap_set_detector_driven(s->polySwap, detDriven);
-    /* Option O2: den Motor je echtem Detektor-Frame speisen (nicht je
-     * Host-Block), damit Oktavschutz und Pausen-Reset ueber alle
-     * Blockgroessen dieselbe Zeitbasis sehen. Der Freeze-Loop wird beim
-     * Uebergang einmalig verankert. */
-    {
         int reps = c->detFramesProduced;
         if (reps > 4)
             reps = 4;
-        if (reps == 0 && c->freezeFollowLive != 0
-            && !s->freezeFollowDetSent)
-            reps = 1;
+        if (reps == 0 && !s->freezeFollowDetSent) reps = 1;
         if (reps > 0) {
             int k;
             for (k = 0; k < reps; ++k)
-                pl_poly_swap_set_detected_f0_ex(s->polySwap, polyDetF0,
-                                                polyDetVoiced, c->detOnset);
-            if (c->freezeFollowLive != 0)
-                s->freezeFollowDetSent = 1;
+                pl_poly_swap_set_detected_f0_ex(s->polySwap, s->freezeCapturedF0, 1, 0);
+            s->freezeFollowDetSent = 1;
         }
-    }
-    if (!c->freezeFollowLive)
+    } else {
+        if (nHops > 0) {
+            int h;
+            for (h = 0; h < nHops; ++h) {
+                pl_poly_swap_set_detected_f0_ex(s->polySwap, hopRes[h].f0, hopRes[h].voiced ? 1 : 0,
+                                                hopRes[h].onset ? 1 : 0);
+            }
+        }
         s->freezeFollowDetSent = 0;
+    }
 }
 
 
@@ -1091,10 +1095,10 @@ static void chunk_mode_midi_mono(PL_Instance* s, PL_ChunkCtx* c)
     pl_poly_swap_set_voice_factor_override(s->polySwap, 0, 1.0f, 0);
 }
 
-static void chunk_advance_midi_bend(PL_Instance* s, PL_ChunkCtx* c, int nSamples)
+static void chunk_sync_midi_expr_params(PL_Instance* s, PL_ChunkCtx* c)
 {
     /* Paket M: Expressivitaet & Pitch-Wheel-Range blocklokal aus Snapshot
-     * uebernehmen und Pitch-Wheel in ALLEN 4 Modi auswerten. */
+     * uebernehmen. Bend selbst laeuft sub-block in den jeweiligen Modi. */
     pl_bend_set_range(&s->bend,
                       (int)(pl_inst_bget(s, PL_PARAM_PITCH_WHEEL_RANGE) + 0.5f));
     if (s->polySwap != NULL) {
@@ -1107,22 +1111,121 @@ static void chunk_advance_midi_bend(PL_Instance* s, PL_ChunkCtx* c, int nSamples
         pl_poly_swap_set_multires_split_hz(s->polySwap,
             pl_inst_bget(s, PL_PARAM_MULTIRES_SPLIT_HZ));
     }
-    {
-        int k;
-        int bend14 = -1;
-        if (c->doPanic)
-            pl_bend_reset(&s->bend);
-        for (k = 0; k < c->nSel; ++k) {
-            if (c->sel[k].type == PL_MIDIIN_ALL_NOTES_OFF) {
-                pl_bend_reset(&s->bend);
-                bend14 = -1;
-            } else if (c->sel[k].type == PL_MIDIIN_PITCH_BEND) {
-                bend14 = c->sel[k].value;
+    if (c->doPanic) pl_bend_reset(&s->bend);
+}
+
+static int chunk_has_midi_bend_events(const PL_Instance* s, const PL_ChunkCtx* c)
+{
+    const int bendAct = pl_bend_is_active(&s->bend);
+    int k;
+    for (k = 0; k < c->nSel; ++k) {
+        if (c->sel[k].type == PL_MIDIIN_PITCH_BEND) return 1;
+        if (bendAct && c->sel[k].type == PL_MIDIIN_ALL_NOTES_OFF) return 1;
+    }
+    return 0;
+}
+
+static void render_poly_span_with_bend(PL_Instance* s, int freezeActiveNow, const float* monoIn,
+                                       float* const* out, int effCh, int pos, int len, int nSamples,
+                                       float baseSemis, int snapOnBend)
+{
+    const float* segIn[2] = {NULL, NULL};
+    float* segOut[2] = {NULL, NULL};
+    int curPos = pos;
+    int rem = len;
+    int ch;
+
+    while (rem > 0) {
+        int step;
+        if (!pl_bend_is_active(&s->bend)) {
+            for (ch = 0; ch < effCh; ++ch) {
+                segIn[ch] = (ch == 0) ? (monoIn + curPos) : NULL;
+                segOut[ch] = out[ch] + curPos;
             }
+            if (effCh > 1) segIn[1] = NULL;
+            if (freezeActiveNow != 0 && s->polySwap != NULL && s->liveDryScratch != NULL &&
+                s->liveDryScratchCap >= nSamples) {
+                pl_poly_swap_set_dry_override(s->polySwap, s->liveDryScratch + curPos, rem);
+            }
+            engine_process(s, (const float* const*)segIn, segOut, effCh, rem);
+            break;
         }
-        if (bend14 >= 0)
-            pl_bend_set_bend14(&s->bend, bend14);
+        step = (rem > PL_POLY_FRAME_SIZE) ? PL_POLY_FRAME_SIZE : rem;
+        pl_bend_advance(&s->bend, step);
+        pl_poly_swap_set_pitch_offset_semitones(s->polySwap,
+                                                baseSemis + pl_bend_get_semis(&s->bend));
+        if (snapOnBend && pl_bend_is_active(&s->bend)) pl_poly_swap_snap_factors(s->polySwap);
+        for (ch = 0; ch < effCh; ++ch) {
+            segIn[ch] = (ch == 0) ? (monoIn + curPos) : NULL;
+            segOut[ch] = out[ch] + curPos;
+        }
+        if (effCh > 1) segIn[1] = NULL;
+        if (freezeActiveNow != 0 && s->polySwap != NULL && s->liveDryScratch != NULL &&
+            s->liveDryScratchCap >= nSamples) {
+            pl_poly_swap_set_dry_override(s->polySwap, s->liveDryScratch + curPos, step);
+        }
+        engine_process(s, (const float* const*)segIn, segOut, effCh, step);
+        curPos += step;
+        rem -= step;
+    }
+}
+
+static void run_held_poly_block_with_bend(PL_Instance* s, PL_ChunkCtx* c, const float* const* in,
+                                          float* const* out, int nOut, int nSamples,
+                                          float baseSemis, int snapOnBend)
+{
+    if (!chunk_has_midi_bend_events(s, c) && !pl_bend_is_active(&s->bend)) {
         pl_bend_advance(&s->bend, nSamples);
+        run_held_poly_block(s, in, out, nOut, nSamples);
+        return;
+    }
+    if (s == NULL || s->polySwap == NULL || in == NULL || out == NULL || in[0] == NULL ||
+        nSamples <= 0)
+        return;
+
+    {
+        const int effCh = pl_inst_min(nOut, s->polyChannels);
+        const int lastOff = pl_inst_max(0, nSamples - 1);
+        const float* monoIn;
+        int pos = 0;
+        int k, ch, i;
+
+        if (s->blockMonoIn != NULL) {
+            monoIn = s->blockMonoIn;
+        } else if (s->monoScratch != NULL && s->monoScratchCap >= nSamples) {
+            for (i = 0; i < nSamples; ++i)
+                s->monoScratch[i] = in[0][i];
+            monoIn = s->monoScratch;
+        } else {
+            monoIn = in[0];
+        }
+
+        for (k = 0; k < c->nSel; ++k) {
+            const PL_MidiInEvent* e = &c->sel[k];
+            int off;
+            if (e->type != PL_MIDIIN_PITCH_BEND && e->type != PL_MIDIIN_ALL_NOTES_OFF) continue;
+            off = pl_inst_clamp(e->sampleOffset, 0, lastOff);
+            if (off > pos) {
+                render_poly_span_with_bend(s, s->blockFreezeActive, monoIn, out, effCh, pos,
+                                           off - pos, nSamples, baseSemis, snapOnBend);
+                pos = off;
+            }
+            if (e->type == PL_MIDIIN_PITCH_BEND) {
+                pl_bend_set_bend14(&s->bend, pl_inst_clamp(e->value, 0, 16383));
+            } else {
+                pl_bend_reset(&s->bend);
+            }
+            pl_poly_swap_set_pitch_offset_semitones(s->polySwap,
+                                                    baseSemis + pl_bend_get_semis(&s->bend));
+            if (snapOnBend && pl_bend_is_active(&s->bend)) pl_poly_swap_snap_factors(s->polySwap);
+        }
+        if (pos < nSamples) {
+            render_poly_span_with_bend(s, s->blockFreezeActive, monoIn, out, effCh, pos,
+                                       nSamples - pos, nSamples, baseSemis, snapOnBend);
+        }
+
+        for (ch = effCh; ch < nOut; ++ch)
+            if (out[ch] != NULL) memset(out[ch], 0, (size_t)nSamples * sizeof(float));
     }
 }
 
@@ -1184,11 +1287,12 @@ static void chunk_mode_free(PL_Instance* s, PL_ChunkCtx* c,
     pl_poly_swap_hold_note(s->polySwap, refNote);
     if (pl_bend_is_active(&s->bend))
         pl_poly_swap_snap_factors(s->polySwap);
+    const float baseSemis = pl_inst_block_semitones(s) +
+                            (c->freezeFollowLive ? c->freezeFollowSemis : 0.0f) + (float)a4Comp;
     s->freeHeld     = 1;
     s->freeHeldNote = refNote;
 
-    run_held_poly_block(s, in, out, nOut, nSamples);
-
+    run_held_poly_block_with_bend(s, c, in, out, nOut, nSamples, baseSemis, 1);
 }
 
 static void chunk_mode_sidechain(PL_Instance* s, PL_ChunkCtx* c,
@@ -1245,8 +1349,7 @@ static void chunk_mode_sidechain(PL_Instance* s, PL_ChunkCtx* c,
         pl_poly_swap_snap_factors(s->polySwap);
     }
 
-    run_held_poly_block(s, in, out, nOut, nSamples);
-
+    run_held_poly_block_with_bend(s, c, in, out, nOut, nSamples, pl_inst_block_semitones(s), 1);
 }
 
 static void chunk_mode_harmony_chord(PL_Instance* s, PL_ChunkCtx* c,
@@ -1422,8 +1525,7 @@ static void chunk_mode_harmony_chord(PL_Instance* s, PL_ChunkCtx* c,
         pl_inst_reset_harmony_prev(s);
     }
 
-    run_held_poly_block(s, in, out, nOut, nSamples);
-
+    run_held_poly_block_with_bend(s, c, in, out, nOut, nSamples, pl_inst_block_semitones(s), 0);
 }
 
 static void chunk_mode_harmony_scale(PL_Instance* s, PL_ChunkCtx* c,
@@ -1562,8 +1664,7 @@ static void chunk_mode_harmony_scale(PL_Instance* s, PL_ChunkCtx* c,
     c->harmonyMaskNow = mask;
     c->harmonyRootNow = key;
 
-    run_held_poly_block(s, in, out, nOut, nSamples);
-
+    run_held_poly_block_with_bend(s, c, in, out, nOut, nSamples, pl_inst_block_semitones(s), 0);
 }
 
 static void chunk_mode_fixed_stack(PL_Instance* s, PL_ChunkCtx* c,
@@ -1629,8 +1730,11 @@ static void chunk_mode_fixed_stack(PL_Instance* s, PL_ChunkCtx* c,
         s->harmonyHeld = 0;
     }
 
-    run_held_poly_block(s, in, out, nOut, nSamples);
-
+    {
+        const float baseSemis =
+            pl_inst_block_semitones(s) + (c->freezeFollowLive ? c->freezeFollowSemis : 0.0f);
+        run_held_poly_block_with_bend(s, c, in, out, nOut, nSamples, baseSemis, 1);
+    }
 }
 
 static void chunk_mode_midi_poly(PL_Instance* s, PL_ChunkCtx* c,
@@ -1682,6 +1786,12 @@ static void chunk_mode_midi_poly(PL_Instance* s, PL_ChunkCtx* c,
             pev[npev].off = off; pev[npev].type = 7;
             pev[npev].note = e->note;
             pev[npev].vel = pl_inst_clamp(e->value, 0, 127); ++npev;
+        } else if (e->type == PL_MIDIIN_PITCH_BEND) {
+            pev[npev].off = off;
+            pev[npev].type = 8;
+            pev[npev].note = -1;
+            pev[npev].vel = pl_inst_clamp(e->value, 0, 16383);
+            ++npev;
         }
     }
 
@@ -1692,99 +1802,136 @@ static void chunk_mode_midi_poly(PL_Instance* s, PL_ChunkCtx* c,
                                         && s->frame.reference == PL_REF_SNAP_TO_NOTE
                                         && snapPct < 99.5f)
                                        ? (1.0f - snapPct * 0.01f) : 0.0f;
-        const float semis = pl_inst_block_semitones(s)
-                          + pl_bend_get_semis(&s->bend)
-                          + liveFollowWeight * c->freezeFollowSemis;
+        const float baseSemis =
+            pl_inst_block_semitones(s) + liveFollowWeight * c->freezeFollowSemis;
+        const float semis = baseSemis + pl_bend_get_semis(&s->bend);
         pl_poly_swap_set_pitch_offset_semitones(s->polySwap, semis);
         if (pl_bend_is_active(&s->bend))
             pl_poly_swap_snap_factors(s->polySwap);
-    }
 
-    {
-        const int effCh = pl_inst_min(nOut, s->polyChannels);
-        const float* segIn[2]  = { NULL, NULL };
-        float* segOut[2] = { NULL, NULL };
-        int pos = 0;
-        int e;
-        const float* monoIn = c->engMonoIn;
+        {
+            const int effCh = pl_inst_min(nOut, s->polyChannels);
+            int pos = 0;
+            int e;
+            const float* monoIn = c->engMonoIn;
 
-        if (monoIn == NULL) {
-            if (s->monoScratch != NULL && s->monoScratchCap >= nSamples) {
-                int i;
-                for (i = 0; i < nSamples; ++i)
-                    s->monoScratch[i] = in[0][i];
-                monoIn = s->monoScratch;
-            } else {
-                monoIn = in[0];
-            }
-        }
-
-        for (e = 0; e < npev; ++e) {
-            const int off = pev[e].off;
-            int len, ch;
-
-            if (off > pos) {
-                len = off - pos;
-                for (ch = 0; ch < effCh; ++ch) {
-                    segIn[ch]  = (ch == 0) ? (monoIn + pos) : NULL;
-                    segOut[ch] = out[ch] + pos;
+            if (monoIn == NULL) {
+                if (s->monoScratch != NULL && s->monoScratchCap >= nSamples) {
+                    int i;
+                    for (i = 0; i < nSamples; ++i)
+                        s->monoScratch[i] = in[0][i];
+                    monoIn = s->monoScratch;
+                } else {
+                    monoIn = in[0];
                 }
-                if (effCh > 1)
-                    segIn[1] = NULL;
-                if (c->freezeActiveNow != 0 && s->polySwap != NULL
-                    && s->liveDryScratch != NULL
-                    && s->liveDryScratchCap >= nSamples) {
-                    pl_poly_swap_set_dry_override(s->polySwap,
-                        s->liveDryScratch + pos, len);
-                }
-                engine_process(s,
-                    (const float* const*)segIn, segOut, effCh, len);
-                pos = off;
             }
-            if (pev[e].type == 5) {
-                pl_poly_swap_set_mod_wheel(s->polySwap,
-                    (float)pev[e].vel / 127.0f);
-            } else if (pev[e].type == 6) {
-                pl_poly_swap_set_channel_pressure(s->polySwap,
-                    (float)pev[e].vel / 127.0f);
-            } else if (pev[e].type == 7) {
-                pl_poly_swap_set_poly_aftertouch(s->polySwap, pev[e].note,
-                    (float)pev[e].vel / 127.0f);
-            } else if (c->monoPolyMode) {
-                /* WP-49: Ein-Stimmen-Spielverhalten mit Notenstapel.
-                 * Note-On legt die Note oben auf den Stapel, Note-Off
-                 * entfernt sie wieder. Der oberste noch gehaltene Ton
-                 * klingt; ein Wechsel stimmt die LAUFENDE Stimme um
-                 * (keine neue Stimme, keine 20-ms-Verdraengungsblende,
-                 * kein erneutes 85-ms-Einschwingen) - die Schnelligkeit
-                 * bestimmt die Glide-Glaettung (glideMs). */
-                if (pev[e].type == 1) {
+
+            for (e = 0; e < npev; ++e) {
+                const int off = pev[e].off;
+
+                if (off > pos) {
+                    render_poly_span_with_bend(s, c->freezeActiveNow, monoIn, out, effCh, pos,
+                                               off - pos, nSamples, baseSemis, 1);
+                    pos = off;
+                }
+                if (pev[e].type == 5) {
+                    pl_poly_swap_set_mod_wheel(s->polySwap, (float)pev[e].vel / 127.0f);
+                } else if (pev[e].type == 6) {
+                    pl_poly_swap_set_channel_pressure(s->polySwap, (float)pev[e].vel / 127.0f);
+                } else if (pev[e].type == 7) {
+                    pl_poly_swap_set_poly_aftertouch(s->polySwap, pev[e].note,
+                                                     (float)pev[e].vel / 127.0f);
+                } else if (pev[e].type == 8) {
+                    pl_bend_set_bend14(&s->bend, pev[e].vel);
+                    pl_poly_swap_set_pitch_offset_semitones(
+                        s->polySwap, baseSemis + pl_bend_get_semis(&s->bend));
+                    if (pl_bend_is_active(&s->bend)) pl_poly_swap_snap_factors(s->polySwap);
+                } else if (c->monoPolyMode) {
+                    /* WP-49: Ein-Stimmen-Spielverhalten mit Notenstapel.
+                     * Note-On legt die Note oben auf den Stapel, Note-Off
+                     * entfernt sie wieder. Der oberste noch gehaltene Ton
+                     * klingt; ein Wechsel stimmt die LAUFENDE Stimme um
+                     * (keine neue Stimme, keine 20-ms-Verdraengungsblende,
+                     * kein erneutes 85-ms-Einschwingen) - die Schnelligkeit
+                     * bestimmt die Glide-Glaettung (glideMs). */
+                    if (pev[e].type == 1) {
+                        const int n = pev[e].note;
+                        if (n >= 0 && n < 128) {
+                            if (s->polySustained[n]) s->polySustained[n] = 0;
+                            s->polyKeyDown[n] = 1;
+                            mono_stack_push(s, n);
+                            mono_stack_apply(s, pev[e].vel);
+                        }
+                    } else if (pev[e].type == 2) {
+                        const int n = pev[e].note;
+                        if (n >= 0 && n < 128) {
+                            if (s->polySustainDown) {
+                                /* Pedal: Note bleibt im Stapel, nur die Taste
+                                 * ist losgelassen. */
+                                if (s->polyKeyDown[n]) {
+                                    s->polyKeyDown[n] = 0;
+                                    s->polySustained[n] = 1;
+                                }
+                            } else {
+                                s->polyKeyDown[n] = 0;
+                                s->polySustained[n] = 0;
+                                /* Note-Off einer NICHT oben liegenden Note
+                                 * entfernt sie nur aus dem Stapel; der Klang
+                                 * bleibt unveraendert. */
+                                mono_stack_remove(s, n);
+                                mono_stack_apply(s, 100);
+                            }
+                        }
+                    } else if (pev[e].type == 4) {
+                        const int on = (pev[e].vel >= 64) ? 1 : 0;
+                        if (s->polySustainDown && !on) {
+                            int n;
+                            for (n = 0; n < 128; ++n) {
+                                if (s->polySustained[n]) {
+                                    s->polySustained[n] = 0;
+                                    mono_stack_remove(s, n);
+                                }
+                            }
+                            mono_stack_apply(s, 100);
+                        }
+                        s->polySustainDown = on;
+                    } else {
+                        /* Panik/All-Notes-Off: Stapel leeren, Stimme stumm -
+                         * der naechste Ton ist danach wieder spielbar. */
+                        pl_poly_swap_all_notes_off(s->polySwap);
+                        pl_bend_reset(&s->bend);
+                        pl_poly_swap_set_pitch_offset_semitones(s->polySwap, baseSemis);
+                        pl_inst_clear_poly_keys(s);
+                        pl_inst_mono_stack_clear(s);
+                        s->monoPolyPlayedNote = -1;
+                    }
+                } else if (pev[e].type == 1) {
                     const int n = pev[e].note;
-                    if (n >= 0 && n < 128) {
+                    if (n >= 0 && n < 128 && !s->polyKeyDown[n]) {
+                        s->polyKeyDown[n] = 1;
                         if (s->polySustained[n])
                             s->polySustained[n] = 0;
-                        s->polyKeyDown[n] = 1;
-                        mono_stack_push(s, n);
-                        mono_stack_apply(s, pev[e].vel);
+                        else
+                            s->polySounding++;
                     }
+                    pl_poly_swap_note_on(s->polySwap, n, pev[e].vel);
                 } else if (pev[e].type == 2) {
                     const int n = pev[e].note;
                     if (n >= 0 && n < 128) {
                         if (s->polySustainDown) {
-                            /* Pedal: Note bleibt im Stapel, nur die Taste
-                             * ist losgelassen. */
                             if (s->polyKeyDown[n]) {
                                 s->polyKeyDown[n] = 0;
                                 s->polySustained[n] = 1;
                             }
                         } else {
-                            s->polyKeyDown[n] = 0;
-                            s->polySustained[n] = 0;
-                            /* Note-Off einer NICHT oben liegenden Note
-                             * entfernt sie nur aus dem Stapel; der Klang
-                             * bleibt unveraendert. */
-                            mono_stack_remove(s, n);
-                            mono_stack_apply(s, 100);
+                            if (s->polyKeyDown[n]) {
+                                s->polyKeyDown[n] = 0;
+                                s->polySounding--;
+                            } else if (s->polySustained[n]) {
+                                s->polySustained[n] = 0;
+                                s->polySounding--;
+                            }
+                            pl_poly_swap_note_off(s->polySwap, n);
                         }
                     }
                 } else if (pev[e].type == 4) {
@@ -1794,95 +1941,30 @@ static void chunk_mode_midi_poly(PL_Instance* s, PL_ChunkCtx* c,
                         for (n = 0; n < 128; ++n) {
                             if (s->polySustained[n]) {
                                 s->polySustained[n] = 0;
-                                mono_stack_remove(s, n);
+                                if (s->polySounding > 0) s->polySounding--;
+                                pl_poly_swap_note_off(s->polySwap, n);
                             }
                         }
-                        mono_stack_apply(s, 100);
                     }
                     s->polySustainDown = on;
                 } else {
-                    /* Panik/All-Notes-Off: Stapel leeren, Stimme stumm -
-                     * der naechste Ton ist danach wieder spielbar. */
                     pl_poly_swap_all_notes_off(s->polySwap);
                     pl_bend_reset(&s->bend);
+                    pl_poly_swap_set_pitch_offset_semitones(s->polySwap, baseSemis);
                     pl_inst_clear_poly_keys(s);
-                    pl_inst_mono_stack_clear(s);
-                    s->monoPolyPlayedNote = -1;
+                    s->polySounding = 0;
                 }
-            } else if (pev[e].type == 1) {
-                const int n = pev[e].note;
-                if (n >= 0 && n < 128 && !s->polyKeyDown[n]) {
-                    s->polyKeyDown[n] = 1;
-                    if (s->polySustained[n])
-                        s->polySustained[n] = 0;
-                    else
-                        s->polySounding++;
-                }
-                pl_poly_swap_note_on(s->polySwap, n, pev[e].vel);
-            } else if (pev[e].type == 2) {
-                const int n = pev[e].note;
-                if (n >= 0 && n < 128) {
-                    if (s->polySustainDown) {
-                        if (s->polyKeyDown[n]) {
-                            s->polyKeyDown[n] = 0;
-                            s->polySustained[n] = 1;
-                        }
-                    } else {
-                        if (s->polyKeyDown[n]) {
-                            s->polyKeyDown[n] = 0;
-                            s->polySounding--;
-                        } else if (s->polySustained[n]) {
-                            s->polySustained[n] = 0;
-                            s->polySounding--;
-                        }
-                        pl_poly_swap_note_off(s->polySwap, n);
-                    }
-                }
-            } else if (pev[e].type == 4) {
-                const int on = (pev[e].vel >= 64) ? 1 : 0;
-                if (s->polySustainDown && !on) {
-                    int n;
-                    for (n = 0; n < 128; ++n) {
-                        if (s->polySustained[n]) {
-                            s->polySustained[n] = 0;
-                            if (s->polySounding > 0)
-                                s->polySounding--;
-                            pl_poly_swap_note_off(s->polySwap, n);
-                        }
-                    }
-                }
-                s->polySustainDown = on;
-            } else {
-                pl_poly_swap_all_notes_off(s->polySwap);
-                pl_bend_reset(&s->bend);
-                pl_inst_clear_poly_keys(s);
-                s->polySounding = 0;
             }
-        }
-        if (pos < nSamples) {
-            int len = nSamples - pos;
-            int ch;
-            for (ch = 0; ch < effCh; ++ch) {
-                segIn[ch]  = (ch == 0) ? (monoIn + pos) : NULL;
-                segOut[ch] = out[ch] + pos;
+            if (pos < nSamples) {
+                render_poly_span_with_bend(s, c->freezeActiveNow, monoIn, out, effCh, pos,
+                                           nSamples - pos, nSamples, baseSemis, 1);
             }
-            if (effCh > 1)
-                segIn[1] = NULL;
-            if (c->freezeActiveNow != 0 && s->polySwap != NULL
-                && s->liveDryScratch != NULL
-                && s->liveDryScratchCap >= nSamples) {
-                pl_poly_swap_set_dry_override(s->polySwap,
-                    s->liveDryScratch + pos, len);
-            }
-            engine_process(s,
-                (const float* const*)segIn, segOut, effCh, len);
-        }
 
-        {
-            int ch;
-            for (ch = effCh; ch < nOut; ++ch)
-                if (out[ch] != NULL)
-                    memset(out[ch], 0, (size_t)nSamples * sizeof(float));
+            {
+                int ch;
+                for (ch = effCh; ch < nOut; ++ch)
+                    if (out[ch] != NULL) memset(out[ch], 0, (size_t)nSamples * sizeof(float));
+            }
         }
     }
 
@@ -2074,7 +2156,7 @@ s->monoStackActivePrev = c->monoPolyMode;
     if (c->monoPolyMode) {
         chunk_mode_midi_mono(s, c);
     }
-    chunk_advance_midi_bend(s, c, nSamples);
+    chunk_sync_midi_expr_params(s, c);
 
     if (c->freeMode) {
         chunk_mode_free(s, c, in, out, nOut, nSamples);
@@ -2089,6 +2171,14 @@ s->monoStackActivePrev = c->monoPolyMode;
     } else if (c->polyMode || c->monoPolyMode) {
         chunk_mode_midi_poly(s, c, in, out, nOut, nSamples);
     } else {
+        int k;
+        for (k = 0; k < c->nSel; ++k) {
+            if (c->sel[k].type == PL_MIDIIN_ALL_NOTES_OFF)
+                pl_bend_reset(&s->bend);
+            else if (c->sel[k].type == PL_MIDIIN_PITCH_BEND)
+                pl_bend_set_bend14(&s->bend, c->sel[k].value);
+        }
+        pl_bend_advance(&s->bend, nSamples);
         run_dry_fallback(in, out, nIn, nOut, nSamples);
     }
 }

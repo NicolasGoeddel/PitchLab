@@ -9,22 +9,36 @@
 /*                                Helfer                                     */
 /* ------------------------------------------------------------------------- */
 
+int pl_poly_engine_effective_fft_size(int baseFftSize, double sampleRate)
+{
+    const double sr = (sampleRate > 0.0) ? sampleRate : 48000.0;
+    int fft = (baseFftSize > 0) ? baseFftSize : PL_POLY_FFT_SIZE;
+    int mult = 1;
+    if (sr > 128000.0)
+        mult = 4;
+    else if (sr > 64000.0)
+        mult = 2;
+    fft *= mult;
+    if (fft < 512) fft = 512;
+    if (fft > 16384) fft = 16384;
+    return fft;
+}
+
 /* Audit E / P1.8b: EINE Nominal-Latenzformel fuer Engine UND DpfPresets.
  * Die Motor-Verzoegerung ist die reine Motorlatenz (ohne Frame-FIFO). */
 int pl_pe_nominal_motor_delay(int motor, int fftSize, int psyncWindowMs,
                                     double sampleRate)
 {
     const double sr = (sampleRate > 0.0) ? sampleRate : 48000.0;
-    const int fft = (fftSize > 0) ? fftSize : PL_POLY_FFT_SIZE;
+    const int effFft = pl_poly_engine_effective_fft_size(fftSize, sr);
     if (motor == PL_VOICE_MOTOR_PSOLA)
         return pl_psola_nominal_latency(sr);
     if (motor == PL_VOICE_MOTOR_PSYNC)
         return pl_psync_nominal_latency(psyncWindowMs, sr);
     if (motor == PL_VOICE_MOTOR_WSOLA)
         return pl_wsola_nominal_latency(sr);
-    if (motor == PL_VOICE_MOTOR_MULTIRES)
-        return pl_multires_nominal_latency(fft);
-    return fft;
+    if (motor == PL_VOICE_MOTOR_MULTIRES) return pl_multires_nominal_latency(effFft);
+    return effFft;
 }
 
 int pl_pe_nominal_base_latency(int motor, int fftSize, int psyncWindowMs,
@@ -487,7 +501,10 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
 
     /* Engines vorallokieren (Nicht-Audio-Thread). Konfiguration vor dem
        Aufbau an den Pool weiterreichen. */
-    pl_voice_pool_set_engine_config(eng->pool, eng->fftSize, eng->osamp);
+    {
+        const int effFft = pl_poly_engine_effective_fft_size(eng->fftSize, eng->sampleRate);
+        pl_voice_pool_set_engine_config(eng->pool, effFft, eng->osamp);
+    }
     pl_voice_pool_set_motor(eng->pool, eng->motor);
     pl_voice_pool_set_psync_window_ms(eng->pool, eng->psyncWindowMs);
     pl_voice_pool_set_multires_short_fft(eng->pool, eng->multiResShortFft);

@@ -2538,16 +2538,16 @@ static void pl_analyse_frame(PL_PitchDetector* d)
 /* Verarbeitung                                                               */
 /* -------------------------------------------------------------------------- */
 
-int pl_pitch_detect_process(PL_PitchDetector* d,
-                            const float* mono,
-                            int nSamples,
-                            PL_PitchResult* result,
-                            int* framePos)
+int pl_pitch_detect_process_hops(PL_PitchDetector* d, const float* mono, int nSamples,
+                                 PL_PitchResult* outResults, int* outFramePos, int maxHops,
+                                 int* totalProduced)
 {
     int i;
     int produced = 0;
-    int pos = nSamples;
+    int recorded = 0;
+    int overflowOnset = 0;
 
+    if (totalProduced != NULL) *totalProduced = 0;
     if (d == NULL || mono == NULL || nSamples <= 0)
         return 0;
     if (d->ring == NULL || d->work == NULL || d->diff == NULL
@@ -2678,19 +2678,37 @@ int pl_pitch_detect_process(PL_PitchDetector* d,
                 }
                 d->lastAnalysis = d->decCount;
                 pl_analyse_frame(d);
+                if (maxHops > 0) {
+                    if (recorded < maxHops) {
+                        if (outResults != NULL) outResults[recorded] = d->last;
+                        if (outFramePos != NULL) outFramePos[recorded] = i;
+                        recorded++;
+                    } else {
+                        if (outResults != NULL)
+                            overflowOnset |= (outResults[maxHops - 1].onset ? 1 : 0);
+                        overflowOnset |= (d->last.onset ? 1 : 0);
+                        if (outResults != NULL) {
+                            outResults[maxHops - 1] = d->last;
+                            if (overflowOnset) outResults[maxHops - 1].onset = 1;
+                        }
+                        if (outFramePos != NULL) outFramePos[maxHops - 1] = i;
+                    }
+                }
                 produced++;
-                pos = i;
             }
         }
     }
 
-    if (produced) {
-        if (result != NULL)
-            *result = d->last;
-        if (framePos != NULL)
-            *framePos = pos;
-    }
-    return produced;
+    if (totalProduced != NULL) *totalProduced = produced;
+    return recorded;
+}
+
+int pl_pitch_detect_process(PL_PitchDetector* d, const float* mono, int nSamples,
+                            PL_PitchResult* result, int* framePos)
+{
+    int total = 0;
+    (void)pl_pitch_detect_process_hops(d, mono, nSamples, result, framePos, 1, &total);
+    return total;
 }
 
 const PL_PitchResult* pl_pitch_detect_last(const PL_PitchDetector* d)
