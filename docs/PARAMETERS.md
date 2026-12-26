@@ -131,6 +131,8 @@ python3 tests/ui_param_coverage.py              # ctest: ui_param_coverage
 | `harmonySlot14` | choice | - | - | Off | yes | Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th | POLY_ENGINE |
 | `harmonySlot15` | choice | - | - | Off | yes | Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th | POLY_ENGINE |
 | `harmonySlot16` | choice | - | - | Off | yes | Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th | POLY_ENGINE |
+| `midiOutMode` | choice | - | - | Pitch Detect | no | Pitch Detect, Voices (MIDI), Voices (MPE) | MIDI_OUT |
+| `mpeOutBendRange` | int | 1 … 96 | 1 | 48 | no | - | MIDI_OUT |
 <!-- END GENERATED -->
 
 ## Notes

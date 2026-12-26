@@ -1,0 +1,1073 @@
+/*
+ * PitchLab - WP-87a Multi-Voice MIDI-Out & MPE-Out tests (MO1..MO7).
+ *
+ * Pure C11, deterministic, synthetic, RT-Guard verified:
+ *   MO1 Legacy bit-identity (Pitch Detect default = explicit 0)
+ *   MO2 MPE Lower Zone handshake, bend-range RPN, deactivate teardown
+ *   MO3 Multi-voice MPE pitch/CC74 accuracy, ordering, discrete note switch
+ *   MO4 16-voice MPE clipping (15 channels) and recovery
+ *   MO5 Standard poly MIDI on Ch 1, duplicate unison refcounting
+ *   MO6 Audio-gate hangover, panic on Ch 1..16, RT-Guard
+ *   MO7 PL_Instance Scale SATB / 16-voice Custom Choir / Fixed Stack / Freeze
+ */
+
+#include "pl_instance.h"
+#include "pl_freeze.h"
+#include "pl_midi_delay.h"
+#include "pl_midi_out.h"
+#include "pl_midi_types.h"
+#include "pl_mpe_out.h"
+#include "pl_params.h"
+#include "pl_poly_engine.h"
+#include "pl_rt_guard.h"
+#include "pl_voice_pool.h"
+
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define MO_SR (48000)
+#define MO_BLK (256)
+#define MO_PI (3.14159265358979323846)
+#define MO_DT ((float)MO_BLK / (float)MO_SR)
+
+static int g_failures = 0;
+
+static void check(int cond, const char* id, const char* msg)
+{
+    printf("  [%s] %-30s %s\n", cond ? "PASS" : "FAIL", id, msg ? msg : "");
+    if (!cond) ++g_failures;
+}
+
+/* --- Common helpers ------------------------------------------------------- */
+
+static void init_param_block(PL_ParamBlock* pb)
+{
+    int i;
+    memset(pb, 0, sizeof(*pb));
+    for (i = 0; i < PL_PARAM_COUNT; ++i) {
+        const PL_ParamDesc* d = pl_params_at(i);
+        const PL_ParamId id = pl_params_id_at(i);
+        if (d != NULL && (int)id >= 0 && (int)id < PL_PARAM_COUNT)
+            pb->value[(int)id] = (float)d->def;
+    }
+    pb->generation = 0;
+}
+
+static void fill_sine(float* buf, int n, double hz, float amp, double* phase)
+{
+    const double inc = 2.0 * MO_PI * hz / (double)MO_SR;
+    int i;
+    for (i = 0; i < n; ++i)
+        buf[i] = amp * (float)sin(*phase + inc * (double)i);
+    *phase = fmod(*phase + inc * (double)n, 2.0 * MO_PI);
+}
+
+static int run_instance_block(PL_Instance* inst, PL_ParamBlock* pb, float* inBuf, float* outBuf,
+                              int blk, PL_MidiOutEvent* evs, int maxEv)
+{
+    const float* inPtr[1] = {inBuf};
+    float* outPtr[1] = {outBuf};
+    int nEv = 0;
+
+    pb->generation++;
+    pl_instance_begin_block(inst, pb);
+    pl_instance_process(inst, (const float* const*)inPtr, outPtr, 1, 1, blk, NULL, 0, evs, maxEv,
+                        &nEv);
+    return nEv;
+}
+
+static int ev_cc_is(const PL_MidiEvent* e, int ch, int cc, int val)
+{
+    return e->type == PL_MIDI_CC && e->channel == ch && e->note == cc && e->velocity == val;
+}
+
+static void frame_default(PL_MpeFrame* f, int mode, int audioGated)
+{
+    int i;
+    memset(f, 0, sizeof(*f));
+    f->enabled = 1;
+    f->mode = mode;
+    f->audioGated = audioGated;
+    f->voiced = 1;
+    f->rms = 0.25f; /* -12 dBFS: above the default -48 dBFS floor */
+    f->nVoices = 0;
+    for (i = 0; i < PL_MPE_MAX_VOICES; ++i) {
+        f->voice[i].active = 0;
+        f->voice[i].targetNote = -1;
+        f->voice[i].continuousMidi = -1.0f;
+        f->voice[i].formantPct = 0.0f;
+        f->voice[i].gainScale = 1.0f;
+    }
+}
+
+static void voice_set(PL_MpeFrame* f, int v, int active, int targetNote, float continuousMidi,
+                      float formantPct)
+{
+    f->voice[v].active = active;
+    f->voice[v].targetNote = targetNote;
+    f->voice[v].continuousMidi = continuousMidi;
+    f->voice[v].formantPct = formantPct;
+    f->voice[v].gainScale = 1.0f;
+}
+
+static int count_type(const PL_MidiEvent* evs, int n, int type)
+{
+    int i, c = 0;
+    for (i = 0; i < n; ++i)
+        if (evs[i].type == type) ++c;
+    return c;
+}
+
+static int find_event_idx(const PL_MidiEvent* evs, int n, int type, int ch, int note)
+{
+    int i;
+    for (i = 0; i < n; ++i) {
+        if (evs[i].type != type) continue;
+        if (ch >= 0 && evs[i].channel != ch) continue;
+        if (note >= 0 && evs[i].note != note) continue;
+        return i;
+    }
+    return -1;
+}
+
+/* Open-note tracker per (channel, note). */
+typedef struct {
+    int open[17][128];
+    int negative;
+    int totalOn;
+    int totalOff;
+} OpenTracker;
+
+static void ot_reset(OpenTracker* t)
+{
+    memset(t, 0, sizeof(*t));
+}
+
+static void ot_apply(OpenTracker* t, const PL_MidiEvent* e)
+{
+    const int type = pl_midi_event_effective_type(e);
+    const int ch = e->channel;
+    if (ch < 1 || ch > 16 || e->note < 0 || e->note >= 128) return;
+    if (type == PL_MIDI_NOTE_ON) {
+        if (t->open[ch][e->note] == 0) {
+            t->open[ch][e->note] = 1;
+            ++t->totalOn;
+        }
+    } else if (type == PL_MIDI_NOTE_OFF) {
+        if (t->open[ch][e->note] > 0) {
+            t->open[ch][e->note] = 0;
+            ++t->totalOff;
+        } else {
+            t->negative = 1;
+        }
+    }
+}
+
+static int ot_open_count(const OpenTracker* t)
+{
+    int ch, n, c = 0;
+    for (ch = 1; ch <= 16; ++ch)
+        for (n = 0; n < 128; ++n)
+            c += t->open[ch][n];
+    return c;
+}
+
+/* --- MO1: Legacy bit-identity ---------------------------------------------- */
+
+typedef struct {
+    int type, channel, note, velocity, bend14;
+} EvRec;
+
+static int collect_legacy_events(EvRec* recs, int maxRecs, int* nRec, const PL_MidiOutEvent* evs,
+                                 int nEv)
+{
+    int i;
+    for (i = 0; i < nEv; ++i) {
+        if (*nRec >= maxRecs) return 0;
+        recs[*nRec].type = evs[i].event.type;
+        recs[*nRec].channel = evs[i].event.channel;
+        recs[*nRec].note = evs[i].event.note;
+        recs[*nRec].velocity = evs[i].event.velocity;
+        recs[*nRec].bend14 = evs[i].event.bend14;
+        ++(*nRec);
+    }
+    return 1;
+}
+
+static void test_mo1(void)
+{
+    static EvRec recA[4096];
+    static EvRec recB[4096];
+    int nA = 0, nB = 0;
+    int okA = 1, okB = 1;
+    int noteOns = 0, noteOffs = 0, bends = 0;
+    int ccEvents = 0, wrongChannel = 0;
+    int clipped = 0, activeMax = 0;
+    int run;
+    const int toneSamples = (int)(0.8 * (double)MO_SR);
+    const int totalSamples = (int)(1.4 * (double)MO_SR);
+
+    printf("\n[MO1] Legacy Bit-Identity (Pitch Detect)\n");
+
+    for (run = 0; run < 2; ++run) {
+        PL_ParamBlock pb;
+        PL_Instance* inst;
+        float inBuf[MO_BLK];
+        float outBuf[MO_BLK];
+        PL_MidiOutEvent evs[PL_INSTANCE_MAX_OUT_EVENTS];
+        double phase = 0.0;
+        int pos = 0;
+        PL_UiState ui;
+
+        init_param_block(&pb);
+        pb.value[PL_PARAM_ENGINE_MOTOR] = 3.0f; /* WSOLA */
+        pb.value[PL_PARAM_PITCH_SOURCE] = 0.0f; /* Free */
+        pb.value[PL_PARAM_DRY_WET] = 100.0f;
+        pb.value[PL_PARAM_MIDI_OUT_ENABLED] = 1.0f;
+        if (run == 1) {
+            pb.value[PL_PARAM_MIDI_OUT_MODE] = 0.0f; /* explicit default */
+        }
+        inst = pl_instance_create();
+        if (inst == NULL) {
+            check(0, "MO1 create", "pl_instance_create failed");
+            return;
+        }
+        pl_instance_prepare(inst, (double)MO_SR, MO_BLK, 1, 1, &pb);
+        if (run == 1) pl_instance_set_param(inst, PL_PARAM_MIDI_OUT_MODE, 0.0);
+        pl_instance_service(inst);
+        pl_instance_service(inst);
+
+        while (pos + MO_BLK <= totalSamples) {
+            int nEv, i;
+            if (pos < toneSamples)
+                fill_sine(inBuf, MO_BLK, 440.0, 0.30f, &phase);
+            else
+                memset(inBuf, 0, sizeof(inBuf));
+            nEv = run_instance_block(inst, &pb, inBuf, outBuf, MO_BLK, evs,
+                                     PL_INSTANCE_MAX_OUT_EVENTS);
+            for (i = 0; i < nEv; ++i) {
+                const PL_MidiEvent* e = &evs[i].event;
+                if (run == 0) {
+                    if (!collect_legacy_events(recA, 4096, &nA, &evs[i], 1)) okA = 0;
+                    if (e->type == PL_MIDI_NOTE_ON && e->velocity > 0)
+                        ++noteOns;
+                    else if (e->type == PL_MIDI_NOTE_OFF ||
+                             (e->type == PL_MIDI_NOTE_ON && e->velocity == 0))
+                        ++noteOffs;
+                    else if (e->type == PL_MIDI_PITCH_BEND)
+                        ++bends;
+                    if (e->type == PL_MIDI_CC || e->type == PL_MIDI_CHANNEL_PRESSURE) ++ccEvents;
+                    if (e->channel != 1) ++wrongChannel;
+                } else {
+                    if (!collect_legacy_events(recB, 4096, &nB, &evs[i], 1)) okB = 0;
+                }
+            }
+            if (run == 0 && ((pos / MO_BLK) % 16) == 0) {
+                pl_instance_get_ui(inst, &ui);
+                if (ui.midiOutClippedVoices != 0) clipped = 1;
+                if (ui.midiOutActiveVoices > activeMax) activeMax = ui.midiOutActiveVoices;
+            }
+            pos += MO_BLK;
+        }
+        pl_instance_get_ui(inst, &ui);
+        if (ui.midiOutClippedVoices != 0) clipped = 1;
+        if (ui.midiOutActiveVoices > activeMax) activeMax = ui.midiOutActiveVoices;
+        pl_instance_destroy(&inst);
+    }
+
+    {
+        int identical = okA && okB && nA > 0 && nA == nB;
+        int i;
+        if (identical) {
+            for (i = 0; i < nA; ++i) {
+                if (recA[i].type != recB[i].type || recA[i].channel != recB[i].channel ||
+                    recA[i].note != recB[i].note || recA[i].velocity != recB[i].velocity ||
+                    recA[i].bend14 != recB[i].bend14) {
+                    identical = 0;
+                    break;
+                }
+            }
+        }
+        check(identical, "MO1a default 0 == explicit 0", "event streams bit-identical");
+    }
+    check(noteOns > 0 && noteOffs > 0 && bends > 0, "MO1b channel-1 Note-On/Bend/Note-Off present",
+          "legacy event classes seen");
+    check(ccEvents == 0 && wrongChannel == 0, "MO1c no CC/CC74/RPN and channel 1 only",
+          "zero CC / channel pressure / non-Ch1");
+    check(clipped == 0 && activeMax <= 1, "MO1d telemetry (clipped 0, active <= 1)",
+          "legacy single note");
+}
+
+/* --- MO2: MPE Lower Zone handshake & teardown ----------------------------- */
+
+static void test_mo2(void)
+{
+    PL_MpeOut* m = pl_mpe_out_create();
+    PL_MpeFrame f;
+    PL_MidiEvent ev[128];
+    int n;
+    int i;
+    int handshakeOk = 1;
+    int rpn24Ok = 1;
+    int deactivateOk = 1;
+    int sawNoteOff = 0, sawBendCenter = 0, sawMcmDisable = 0;
+
+    static const int expCh[11] = {1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2};
+    static const int expCc[11] = {101, 100, 6, 101, 100, 101, 100, 6, 38, 101, 100};
+    static const int expVal[11] = {0, 6, 15, 127, 127, 0, 0, 48, 0, 127, 127};
+
+    printf("\n[MO2] MPE Lower Zone Handshake & Teardown\n");
+    check(m != NULL, "MO2 create", NULL);
+    if (m == NULL) return;
+
+    frame_default(&f, PL_MIDI_OUT_MODE_VOICES_MPE, 0);
+    f.nVoices = 0;
+    pl_mpe_out_reset(m);
+
+    n = pl_mpe_out_process(m, &f, 0.00533f, ev, 128);
+    if (n != 11) handshakeOk = 0;
+    for (i = 0; i < n && i < 11; ++i) {
+        if (!ev_cc_is(&ev[i], expCh[i], expCc[i], expVal[i])) handshakeOk = 0;
+    }
+    check(handshakeOk, "MO2a MCM + RPN0 handshake (11 events)",
+          "Ch1 CC101/100/6=15 + Ch2 RPN0 CC6=48");
+
+    pl_mpe_out_set_bend_range(m, 24);
+    n = pl_mpe_out_process(m, &f, 0.00533f, ev, 128);
+    if (n != 6) rpn24Ok = 0;
+    if (n >= 6) {
+        if (!ev_cc_is(&ev[0], 2, 101, 0) || !ev_cc_is(&ev[1], 2, 100, 0) ||
+            !ev_cc_is(&ev[2], 2, 6, 24) || !ev_cc_is(&ev[3], 2, 38, 0) ||
+            !ev_cc_is(&ev[4], 2, 101, 127) || !ev_cc_is(&ev[5], 2, 100, 127))
+            rpn24Ok = 0;
+    }
+    check(rpn24Ok, "MO2b bend range 24 re-emits RPN0 on Ch 2", "6 events, CC6=24");
+
+    /* Start a note with a non-centered bend, then deactivate. */
+    f.nVoices = 1;
+    voice_set(&f, 0, 1, 60, 60.5f, 0.0f);
+    n = pl_mpe_out_process(m, &f, 0.00533f, ev, 128);
+    {
+        int noteOnIdx = find_event_idx(ev, n, PL_MIDI_NOTE_ON, 2, 60);
+        check(noteOnIdx >= 0, "MO2c member note starts on Ch 2", "Note-On 60");
+        n = pl_mpe_out_deactivate(m, ev, 128);
+        for (i = 0; i < n; ++i) {
+            if (ev[i].type == PL_MIDI_NOTE_OFF && ev[i].channel == 2 && ev[i].note == 60)
+                sawNoteOff = 1;
+            if (ev[i].type == PL_MIDI_PITCH_BEND && ev[i].channel == 2 && ev[i].bend14 == 8192)
+                sawBendCenter = 1;
+            if (ev_cc_is(&ev[i], 1, 6, 0)) sawMcmDisable = 1;
+        }
+        if (!sawNoteOff || !sawBendCenter || !sawMcmDisable) deactivateOk = 0;
+    }
+    check(deactivateOk, "MO2d deactivate: Note-Off + Bend center + MCM disable", "CC6=0 on Ch 1");
+    check(pl_mpe_out_active_voice_count(m) == 0 && pl_mpe_out_clipped_voice_count(m) == 0,
+          "MO2e telemetry reset after deactivate", "0/0");
+
+    /* Re-entering emits the handshake again (no voices active). */
+    f.nVoices = 0;
+    n = pl_mpe_out_process(m, &f, 0.00533f, ev, 128);
+    {
+        int reOk = (n == 11);
+        for (i = 0; reOk && i < 11; ++i) {
+            /* Bend range 24 was set above and persists across deactivate. */
+            const int wantVal = (i == 7) ? 24 : expVal[i];
+            if (!ev_cc_is(&ev[i], expCh[i], expCc[i], wantVal)) reOk = 0;
+        }
+        check(reOk, "MO2f re-entry handshake emitted again", "11 handshake events, CC6=24");
+    }
+    pl_mpe_out_destroy(&m);
+}
+
+/* --- MO3: Multi-voice MPE accuracy, ordering & note switches -------------- */
+
+static void test_mo3(void)
+{
+    PL_MpeOut* m = pl_mpe_out_create();
+    PL_MpeFrame f;
+    PL_MidiEvent ev[128];
+    static const int baseNote[4] = {48, 52, 55, 60};
+    static const float cents[4] = {-15.0f, 0.0f, 22.0f, 135.0f};
+    static const float formant[4] = {-25.0f, 0.0f, 25.0f, 50.0f};
+    static const int expCc74[4] = {33, 64, 96, 127};
+    int v, i, n;
+    int orderOk = 1, pitchOk = 1, ccOk = 1, channelsOk = 1;
+    int switchOk = 1;
+    float maxErrCents = 0.0f;
+
+    printf("\n[MO3] Multi-Voice MPE Accuracy, Ordering & Note Switches\n");
+    check(m != NULL, "MO3 create", NULL);
+    if (m == NULL) return;
+
+    frame_default(&f, PL_MIDI_OUT_MODE_VOICES_MPE, 0);
+    f.nVoices = 0;
+    pl_mpe_out_reset(m);
+    /* Burn the handshake so the note block is 12 clean events. */
+    n = pl_mpe_out_process(m, &f, 0.00533f, ev, 128);
+    if (n != 11) orderOk = 0;
+
+    f.nVoices = 4;
+    for (v = 0; v < 4; ++v)
+        voice_set(&f, v, 1, baseNote[v], (float)baseNote[v] + cents[v] / 100.0f, formant[v]);
+    n = pl_mpe_out_process(m, &f, 0.00533f, ev, 128);
+
+    for (v = 0; v < 4; ++v) {
+        const int ch = 2 + v;
+        const int bendIdx = find_event_idx(ev, n, PL_MIDI_PITCH_BEND, ch, -1);
+        int cc74Idx = -1;
+        int noteIdx = find_event_idx(ev, n, PL_MIDI_NOTE_ON, ch, -1);
+        for (i = 0; i < n; ++i) {
+            if (ev[i].type == PL_MIDI_CC && ev[i].channel == ch && ev[i].note == 74) {
+                cc74Idx = i;
+                if (ev[i].velocity != expCc74[v]) ccOk = 0;
+            }
+        }
+        if (bendIdx < 0 || cc74Idx < 0 || noteIdx < 0 || !(bendIdx < cc74Idx && cc74Idx < noteIdx))
+            orderOk = 0;
+        if (noteIdx < 0 || ev[noteIdx].note != baseNote[v]) channelsOk = 0;
+        if (bendIdx >= 0) {
+            const double decoded =
+                (double)baseNote[v] + ((double)(ev[bendIdx].bend14 - 8192) / 8192.0) * 48.0;
+            const double want = (double)baseNote[v] + (double)cents[v] / 100.0;
+            const float err = (float)fabs(decoded - want) * 100.0f;
+            if (err > maxErrCents) maxErrCents = err;
+            if (err > 1.5f) pitchOk = 0;
+        }
+        if (!(ev[noteIdx].velocity > 0)) pitchOk = 0;
+    }
+    check(orderOk, "MO3a PITCH_BEND + CC74 strictly before NOTE_ON", "per member channel 2..5");
+    check(channelsOk, "MO3b voices emitted on Ch 2..5", "channels 2..5 allocated in order");
+    check(ccOk, "MO3c CC74 values 33/64/96/127", "-25/0/+25/+50 % formant");
+    {
+        char detail[96];
+        snprintf(detail, sizeof(detail), "max error %.2f cents (<= 1.5)", (double)maxErrCents);
+        check(pitchOk, "MO3d decoded pitch within 1.5 cents @ +/-48 st", detail);
+    }
+
+    /* Chord switch: C3 -> G2 (and the full chord moves down 5 semitones). */
+    for (v = 0; v < 4; ++v)
+        voice_set(&f, v, 1, baseNote[v] - 5, (float)(baseNote[v] - 5) + cents[v] / 100.0f,
+                  formant[v]);
+    n = pl_mpe_out_process(m, &f, 0.00533f, ev, 128);
+    for (v = 0; v < 4; ++v) {
+        const int ch = 2 + v;
+        const int offIdx = find_event_idx(ev, n, PL_MIDI_NOTE_OFF, ch, baseNote[v]);
+        const int onIdx = find_event_idx(ev, n, PL_MIDI_NOTE_ON, ch, baseNote[v] - 5);
+        if (offIdx < 0 || onIdx < 0 || !(offIdx < onIdx)) switchOk = 0;
+    }
+    check(switchOk, "MO3e chord switch C3->G2 Note-Off before Note-On",
+          "same sticky member channel");
+    check(pl_mpe_out_active_voice_count(m) == 4 && pl_mpe_out_clipped_voice_count(m) == 0,
+          "MO3f telemetry 4 active / 0 clipped", "4 voices");
+    pl_mpe_out_destroy(&m);
+}
+
+/* --- MO4: 16-voice MPE clipping & recovery -------------------------------- */
+
+static void test_mo4(void)
+{
+    PL_MpeOut* m = pl_mpe_out_create();
+    PL_MpeFrame f;
+    PL_MidiEvent ev[128];
+    OpenTracker ot;
+    int v, i, n;
+    int channelsMask = 0;
+    int clipOk = 1;
+    int zeroCh1Notes = 1;
+    int releaseOk = 1;
+
+    printf("\n[MO4] 16-Voice MPE Clipping & Recovery\n");
+    check(m != NULL, "MO4 create", NULL);
+    if (m == NULL) return;
+
+    frame_default(&f, PL_MIDI_OUT_MODE_VOICES_MPE, 0);
+    f.nVoices = 16;
+    for (v = 0; v < 16; ++v)
+        voice_set(&f, v, 1, 40 + v, (float)(40 + v), 0.0f);
+
+    ot_reset(&ot);
+    pl_mpe_out_reset(m);
+    n = pl_mpe_out_process(m, &f, MO_DT, ev, 128);
+    for (i = 0; i < n; ++i) {
+        ot_apply(&ot, &ev[i]);
+        if (ev[i].type == PL_MIDI_NOTE_ON && ev[i].velocity > 0) {
+            if (ev[i].channel == 1) zeroCh1Notes = 0;
+            if (ev[i].channel >= 2 && ev[i].channel <= 16) channelsMask |= (1 << ev[i].channel);
+        }
+    }
+    if (channelsMask != 0x1FFFC) clipOk = 0;
+    if (find_event_idx(ev, n, PL_MIDI_NOTE_ON, -1, 55) >= 0)
+        clipOk = 0; /* slot 15 (highest voice) is the clipped one */
+    check(zeroCh1Notes, "MO4a zero notes on Ch 1 (master)", "no Note-On on Ch 1");
+    check(clipOk && ot_open_count(&ot) == 15 && pl_mpe_out_active_voice_count(m) == 15 &&
+              pl_mpe_out_clipped_voice_count(m) == 1,
+          "MO4b 15 open notes on Ch 2..16, 15 active / 1 clipped", "voice 16 clipped");
+
+    /* Release voice 0: frees Ch 2, which the clipped voice 15 takes. */
+    f.voice[0].active = 0;
+    n = pl_mpe_out_process(m, &f, MO_DT, ev, 128);
+    {
+        int offIdx = find_event_idx(ev, n, PL_MIDI_NOTE_OFF, 2, 40);
+        int onIdx = find_event_idx(ev, n, PL_MIDI_NOTE_ON, 2, 55);
+        if (offIdx < 0 || onIdx < 0 || !(offIdx < onIdx)) releaseOk = 0;
+        for (i = 0; i < n; ++i)
+            ot_apply(&ot, &ev[i]);
+    }
+    check(releaseOk, "MO4c releasing one voice lets the 16th play", "Ch 2 freed and reused");
+    check(pl_mpe_out_active_voice_count(m) == 15 && pl_mpe_out_clipped_voice_count(m) == 0 &&
+              ot_open_count(&ot) == 15,
+          "MO4d clipped clears to 0, 15 clean notes", "15 active / 0 clipped");
+
+    /* Release all remaining voices: strict pairing, zero stuck notes. */
+    for (v = 0; v < 16; ++v)
+        f.voice[v].active = 0;
+    n = pl_mpe_out_process(m, &f, MO_DT, ev, 128);
+    for (i = 0; i < n; ++i)
+        ot_apply(&ot, &ev[i]);
+    check(ot_open_count(&ot) == 0 && ot.negative == 0 && ot.totalOn == ot.totalOff &&
+              pl_mpe_out_active_voice_count(m) == 0 && pl_mpe_out_clipped_voice_count(m) == 0,
+          "MO4e release all: zero stuck notes, 1:1 pairing", "open 0 / no negative");
+    pl_mpe_out_destroy(&m);
+}
+
+/* --- MO5: Standard poly MIDI on Ch 1 --------------------------------------- */
+
+static void test_mo5(void)
+{
+    PL_MpeOut* m = pl_mpe_out_create();
+    PL_MpeFrame f;
+    PL_MidiEvent ev[128];
+    int v, i, n;
+    int ccOrBend = 0;
+    int ch1Only = 1;
+
+    printf("\n[MO5] Standard Poly MIDI (Voices MIDI)\n");
+    check(m != NULL, "MO5 create", NULL);
+    if (m == NULL) return;
+
+    frame_default(&f, PL_MIDI_OUT_MODE_VOICES_MIDI, 0);
+    f.nVoices = 16;
+    for (v = 0; v < 16; ++v)
+        voice_set(&f, v, 1, 48 + v, (float)(48 + v), 0.0f);
+    pl_mpe_out_reset(m);
+    n = pl_mpe_out_process(m, &f, MO_DT, ev, 128);
+    for (i = 0; i < n; ++i) {
+        if (ev[i].type == PL_MIDI_CC || ev[i].type == PL_MIDI_CHANNEL_PRESSURE ||
+            ev[i].type == PL_MIDI_PITCH_BEND)
+            ccOrBend = 1;
+        if (ev[i].channel != 1) ch1Only = 0;
+    }
+    check(n == 16 && count_type(ev, n, PL_MIDI_NOTE_ON) == 16 && ch1Only,
+          "MO5a all 16 voices on Ch 1", "16 Note-Ons on Channel 1");
+    check(ccOrBend == 0 && pl_mpe_out_active_voice_count(m) == 16 &&
+              pl_mpe_out_clipped_voice_count(m) == 0,
+          "MO5b zero pitch-bend/CC, clipped 0, active 16", "standard polyphonic MIDI");
+    pl_mpe_out_destroy(&m);
+
+    /* Duplicate unison notes: refcounted 1:1 Note-On/Off pairing. */
+    m = pl_mpe_out_create();
+    if (m == NULL) {
+        check(0, "MO5 create2", NULL);
+        return;
+    }
+    frame_default(&f, PL_MIDI_OUT_MODE_VOICES_MIDI, 0);
+    f.nVoices = 2;
+    voice_set(&f, 0, 1, 60, 60.0f, 0.0f);
+    voice_set(&f, 1, 1, 60, 60.0f, 0.0f);
+    pl_mpe_out_reset(m);
+    n = pl_mpe_out_process(m, &f, MO_DT, ev, 128);
+    check(n == 1 && ev[0].type == PL_MIDI_NOTE_ON && ev[0].note == 60 && ev[0].channel == 1,
+          "MO5c duplicate unison note emits exactly 1 Note-On", "v=0 and v=1 on C4");
+    f.voice[0].active = 0;
+    n = pl_mpe_out_process(m, &f, MO_DT, ev, 128);
+    check(n == 0, "MO5d releasing v=0 emits 0 Note-Off", "refcount 2 -> 1");
+    f.voice[1].active = 0;
+    n = pl_mpe_out_process(m, &f, MO_DT, ev, 128);
+    check(n == 1 && ev[0].type == PL_MIDI_NOTE_OFF && ev[0].note == 60 && ev[0].channel == 1,
+          "MO5e releasing v=1 emits exactly 1 Note-Off", "refcount 1 -> 0, strict pairing");
+    pl_mpe_out_destroy(&m);
+}
+
+/* --- MO6: Hangover, panic & RT-Guard --------------------------------------- */
+
+static void test_mo6(void)
+{
+    PL_MpeOut* m = pl_mpe_out_create();
+    PL_MpeFrame f;
+    PL_MidiEvent ev[128];
+    int i, n;
+    int earlyOffs = 0;
+    int lateOffs = 0;
+
+    printf("\n[MO6] Hangover, Panic & RT-Guard\n");
+    check(m != NULL, "MO6 create", NULL);
+    if (m == NULL) return;
+
+    /* Hangover: audio-gated silence releases after >= 150 ms. */
+    frame_default(&f, PL_MIDI_OUT_MODE_VOICES_MPE, 1);
+    f.voiced = 1;
+    f.rms = 0.25f;
+    f.nVoices = 2;
+    voice_set(&f, 0, 1, 60, 60.0f, 0.0f);
+    voice_set(&f, 1, 1, 64, 64.0f, 0.0f);
+    pl_mpe_out_reset(m);
+    n = pl_mpe_out_process(m, &f, MO_DT, ev, 128);
+    (void)n;
+
+    f.voiced = 0;
+    f.rms = 0.0f;
+    for (i = 0; i < 14; ++i) {
+        n = pl_mpe_out_process(m, &f, 0.010f, ev, 128);
+        earlyOffs += count_type(ev, n, PL_MIDI_NOTE_OFF);
+    }
+    for (i = 0; i < 3; ++i) {
+        n = pl_mpe_out_process(m, &f, 0.010f, ev, 128);
+        lateOffs += count_type(ev, n, PL_MIDI_NOTE_OFF);
+    }
+    check(earlyOffs == 0 && lateOffs == 2 && pl_mpe_out_active_voice_count(m) == 0,
+          "MO6a audio-gated silence releases after >= 150 ms",
+          "no release at 140 ms, 2 Note-Offs by 170 ms");
+
+    /* Panic on all 16 channels in Voices (MPE). */
+    pl_mpe_out_destroy(&m);
+    m = pl_mpe_out_create();
+    if (m == NULL) {
+        check(0, "MO6 create2", NULL);
+        return;
+    }
+    frame_default(&f, PL_MIDI_OUT_MODE_VOICES_MPE, 0);
+    f.nVoices = 2;
+    voice_set(&f, 0, 1, 60, 60.0f, 0.0f);
+    voice_set(&f, 1, 1, 64, 64.0f, 0.0f);
+    pl_mpe_out_reset(m);
+    n = pl_mpe_out_process(m, &f, MO_DT, ev, 128);
+    (void)n;
+    n = pl_mpe_out_panic(m, ev, 96);
+    {
+        int ch, allOffOk = 1;
+        int allNotes = 0, allSound = 0, bend = 0, bendCenter = 0;
+        if (n != 48) allOffOk = 0;
+        for (ch = 1; ch <= 16; ++ch) {
+            int sawN = 0, sawS = 0, sawB = 0;
+            for (i = 0; i < n; ++i) {
+                if (ev[i].channel != ch) continue;
+                if (ev[i].type == PL_MIDI_ALL_NOTES_OFF) {
+                    sawN = 1;
+                    ++allNotes;
+                } else if (ev[i].type == PL_MIDI_ALL_SOUND_OFF) {
+                    sawS = 1;
+                    ++allSound;
+                } else if (ev[i].type == PL_MIDI_PITCH_BEND) {
+                    sawB = 1;
+                    ++bend;
+                    if (ev[i].bend14 == 8192) ++bendCenter;
+                }
+            }
+            if (!sawN || !sawS || !sawB) allOffOk = 0;
+        }
+        check(allOffOk && allNotes == 16 && allSound == 16 && bend == 16 && bendCenter == 16,
+              "MO6b panic: All-Notes-Off + All-Sound-Off + Bend 8192", "Ch 1..16, 48 events");
+    }
+    check(pl_mpe_out_active_voice_count(m) == 0 && pl_mpe_out_clipped_voice_count(m) == 0,
+          "MO6c panic leaves 0 open notes", "telemetry 0/0");
+
+    /* Re-entering after panic re-announces the MPE handshake (zone reset). */
+    f.nVoices = 0;
+    n = pl_mpe_out_process(m, &f, MO_DT, ev, 128);
+    check(n == 11, "MO6d panic resets zone, handshake re-emitted", "11 handshake events");
+
+    /* Full process loop under the RT guard: 0 allocations/locks. */
+    {
+        PL_MpeFrame rf;
+        int iter;
+        pl_mpe_out_reset(m);
+        frame_default(&rf, PL_MIDI_OUT_MODE_VOICES_MPE, 1);
+        rf.nVoices = 16;
+        for (i = 0; i < 16; ++i)
+            voice_set(&rf, i, 1, 36 + i, (float)(36 + i) + 0.25f, (float)((i * 7) % 101 - 50));
+        pl_rt_guard_reset();
+        pl_rt_guard_enter("mo6 mpe process");
+        for (iter = 0; iter < 200; ++iter) {
+            rf.mode = (iter % 40 < 20) ? PL_MIDI_OUT_MODE_VOICES_MPE : PL_MIDI_OUT_MODE_VOICES_MIDI;
+            if ((iter % 13) == 0) {
+                n = pl_mpe_out_deactivate(m, ev, 128);
+            } else if ((iter % 29) == 0) {
+                n = pl_mpe_out_panic(m, ev, 96);
+            } else {
+                n = pl_mpe_out_process(m, &rf, 0.00533f, ev, 128);
+            }
+            (void)n;
+        }
+        pl_rt_guard_exit();
+        check(pl_rt_guard_violation_count() == 0 && pl_rt_guard_lock_count() == 0,
+              "MO6e RT-Guard: 0 alloc/free/lock violations in process loop", "200 iterations");
+    }
+    pl_mpe_out_destroy(&m);
+}
+
+/* --- MO7: PL_Instance end-to-end ------------------------------------------ */
+
+typedef struct {
+    int noteOnMember;
+    int noteOnMaster;
+    int noteOffMember;
+    int cc74Member;
+    int bendMember;
+    int mcmEnableCount;
+    int firstHandshakeBlock;
+    int firstMemberNoteBlock;
+    unsigned int channelsUsed;
+} EvStats;
+
+static void stats_reset(EvStats* s)
+{
+    memset(s, 0, sizeof(*s));
+    s->firstHandshakeBlock = -1;
+    s->firstMemberNoteBlock = -1;
+}
+
+static void stats_apply(EvStats* s, const PL_MidiEvent* e, int blockIdx)
+{
+    if (e->type == PL_MIDI_NOTE_ON && e->velocity > 0) {
+        if (e->channel == 1) {
+            ++s->noteOnMaster;
+        } else if (e->channel >= 2 && e->channel <= 16) {
+            ++s->noteOnMember;
+            s->channelsUsed |= (1u << e->channel);
+            if (s->firstMemberNoteBlock < 0) s->firstMemberNoteBlock = blockIdx;
+        }
+    } else if (e->type == PL_MIDI_NOTE_OFF) {
+        if (e->channel >= 2 && e->channel <= 16) ++s->noteOffMember;
+    } else if (e->type == PL_MIDI_PITCH_BEND) {
+        if (e->channel >= 2 && e->channel <= 16) ++s->bendMember;
+    } else if (e->type == PL_MIDI_CC) {
+        if (e->channel >= 2 && e->note == 74) ++s->cc74Member;
+        if (e->channel == 1 && e->note == 6 && e->velocity == 15) {
+            ++s->mcmEnableCount;
+            if (s->firstHandshakeBlock < 0) s->firstHandshakeBlock = blockIdx;
+        }
+    }
+}
+
+static int instance_dropped_total(PL_Instance* inst)
+{
+    int k;
+    unsigned long long total = 0;
+    for (k = 0; k < (int)PL_EVENT_COUNT; ++k)
+        total += pl_instance_dropped_events(inst, (PL_EventKind)k);
+    return total > 0ull ? 1 : 0;
+}
+
+static void test_mo7_satb(void)
+{
+    PL_ParamBlock pb;
+    PL_Instance* inst;
+    EvStats stats;
+    float inBuf[MO_BLK], outBuf[MO_BLK];
+    PL_MidiOutEvent evs[PL_INSTANCE_MAX_OUT_EVENTS];
+    double phase = 0.0;
+    int pos = 0, blkIdx = 0;
+    const int total = (int)(1.6 * (double)MO_SR);
+    PL_UiState ui;
+
+    printf("\n[MO7a] PL_Instance Scale SATB 4v (Voices MPE)\n");
+    init_param_block(&pb);
+    pb.value[PL_PARAM_ENGINE_MOTOR] = 3.0f;
+    pb.value[PL_PARAM_PITCH_SOURCE] = 4.0f;
+    pb.value[PL_PARAM_HARMONY_KEY] = 0.0f;
+    pb.value[PL_PARAM_HARMONY_SCALE] = 0.0f;
+    pb.value[PL_PARAM_HARMONY_VOICING] = 10.0f;
+    pb.value[PL_PARAM_HARMONY_TRACK] = 100.0f;
+    pb.value[PL_PARAM_MAX_VOICES] = 8.0f;
+    pb.value[PL_PARAM_DRY_WET] = 100.0f;
+    pb.value[PL_PARAM_MIDI_OUT_ENABLED] = 1.0f;
+    pb.value[PL_PARAM_MIDI_OUT_MODE] = 2.0f;
+    pb.value[PL_PARAM_MPE_OUT_BEND_RANGE] = 48.0f;
+
+    inst = pl_instance_create();
+    if (inst == NULL) {
+        check(0, "MO7a create", NULL);
+        return;
+    }
+    pl_instance_prepare(inst, (double)MO_SR, MO_BLK, 1, 1, &pb);
+    pl_instance_service(inst);
+    pl_instance_service(inst);
+    stats_reset(&stats);
+
+    while (pos + MO_BLK <= total) {
+        int nEv, i;
+        fill_sine(inBuf, MO_BLK, 440.0, 0.30f, &phase);
+        nEv = run_instance_block(inst, &pb, inBuf, outBuf, MO_BLK, evs, PL_INSTANCE_MAX_OUT_EVENTS);
+        for (i = 0; i < nEv; ++i)
+            stats_apply(&stats, &evs[i].event, blkIdx);
+        ++blkIdx;
+        pos += MO_BLK;
+    }
+    pl_instance_get_ui(inst, &ui);
+    {
+        char detail[160];
+        snprintf(detail, sizeof(detail),
+                 "handshake@%d firstNote@%d memberOn=%d masterOn=%d "
+                 "channels=0x%X active=%d clipped=%d",
+                 stats.firstHandshakeBlock, stats.firstMemberNoteBlock, stats.noteOnMember,
+                 stats.noteOnMaster, stats.channelsUsed, ui.midiOutActiveVoices,
+                 ui.midiOutClippedVoices);
+        check(stats.mcmEnableCount >= 1 && stats.firstHandshakeBlock > 0,
+              "MO7a1 MPE handshake arrives via PL_MidiDelay", detail);
+    }
+    check(stats.noteOnMember > 0 && stats.noteOnMaster == 0 && stats.bendMember > 0 &&
+              stats.cc74Member > 0,
+          "MO7a2 MPE member notes/bends/CC74, none on Ch 1", "4-voice SATB output");
+    check((stats.channelsUsed & ~0x3Cu) == 0u && ui.midiOutActiveVoices >= 3 &&
+              ui.midiOutClippedVoices == 0,
+          "MO7a3 SATB uses channels 2..5, active >= 3, clipped 0", "member channels 2..5");
+    check(!instance_dropped_total(inst), "MO7a4 zero dropped events (delay/midi-out/midi-in)",
+          "0 drops");
+    pl_instance_destroy(&inst);
+}
+
+static void test_mo7_custom_choir(int blk)
+{
+    PL_ParamBlock pb;
+    PL_Instance* inst;
+    EvStats stats;
+    float inBuf[1024], outBuf[1024];
+    PL_MidiOutEvent evs[PL_INSTANCE_MAX_OUT_EVENTS];
+    double phase = 0.0;
+    int k, pos = 0, blkIdx = 0;
+    const int total = (int)(1.8 * (double)MO_SR);
+    PL_UiState ui;
+    char id[48], detail[192];
+
+    init_param_block(&pb);
+    pb.value[PL_PARAM_ENGINE_MOTOR] = 3.0f;
+    pb.value[PL_PARAM_PITCH_SOURCE] = 4.0f;
+    pb.value[PL_PARAM_HARMONY_KEY] = 0.0f;
+    pb.value[PL_PARAM_HARMONY_SCALE] = 0.0f;
+    pb.value[PL_PARAM_HARMONY_VOICING] = 15.0f; /* Custom Choir */
+    pb.value[PL_PARAM_HARMONY_TRACK] = 100.0f;
+    pb.value[PL_PARAM_MAX_VOICES] = 16.0f;
+    pb.value[PL_PARAM_DRY_WET] = 100.0f;
+    pb.value[PL_PARAM_MIDI_OUT_ENABLED] = 1.0f;
+    pb.value[PL_PARAM_MIDI_OUT_MODE] = 2.0f;
+    pb.value[PL_PARAM_MPE_OUT_BEND_RANGE] = 48.0f;
+    for (k = 0; k < 16; ++k)
+        pb.value[pl_params_harmony_slot_id(k)] = (float)(1 + (k % 5));
+
+    inst = pl_instance_create();
+    if (inst == NULL) {
+        check(0, "MO7b create", NULL);
+        return;
+    }
+    pl_instance_prepare(inst, (double)MO_SR, blk, 1, 1, &pb);
+    pl_instance_service(inst);
+    pl_instance_service(inst);
+    stats_reset(&stats);
+
+    while (pos + blk <= total) {
+        int nEv, i;
+        fill_sine(inBuf, blk, 440.0, 0.30f, &phase);
+        nEv = run_instance_block(inst, &pb, inBuf, outBuf, blk, evs, PL_INSTANCE_MAX_OUT_EVENTS);
+        for (i = 0; i < nEv; ++i)
+            stats_apply(&stats, &evs[i].event, blkIdx);
+        ++blkIdx;
+        pos += blk;
+    }
+    pl_instance_get_ui(inst, &ui);
+
+    snprintf(id, sizeof(id), "MO7b blk=%d 16-voice Custom Choir", blk);
+    snprintf(detail, sizeof(detail), "active=%d clipped=%d memberOn=%d channels=0x%X drops=%d",
+             ui.midiOutActiveVoices, ui.midiOutClippedVoices, stats.noteOnMember,
+             stats.channelsUsed, instance_dropped_total(inst));
+    check(ui.midiOutActiveVoices == 15 && ui.midiOutClippedVoices == 1 && stats.noteOnMember > 0 &&
+              stats.noteOnMaster == 0 && stats.channelsUsed == 0x1FFFCu,
+          "MO7b1 telemetry 15 active / 1 clipped, Ch 2..16", detail);
+    check(stats.mcmEnableCount >= 1 && stats.firstHandshakeBlock > 0 && stats.bendMember > 0 &&
+              stats.cc74Member > 0,
+          "MO7b2 MPE handshake/bend/CC74 via delay", "latency-aligned events");
+    check(!instance_dropped_total(inst), "MO7b3 zero dropped events across this block size",
+          "0 drops");
+    pl_instance_destroy(&inst);
+}
+
+static void test_mo7_fixed_stack(void)
+{
+    PL_ParamBlock pb;
+    PL_Instance* inst;
+    EvStats stats;
+    float inBuf[MO_BLK], outBuf[MO_BLK];
+    PL_MidiOutEvent evs[PL_INSTANCE_MAX_OUT_EVENTS];
+    double phase = 0.0;
+    int pos = 0, blkIdx = 0;
+    const int total = (int)(1.8 * (double)MO_SR);
+    PL_UiState ui;
+
+    printf("\n[MO7c] PL_Instance Fixed Stack (Voices MPE)\n");
+    init_param_block(&pb);
+    pb.value[PL_PARAM_ENGINE_MOTOR] = 3.0f;
+    pb.value[PL_PARAM_PITCH_SOURCE] = 6.0f; /* Fixed Stack */
+    pb.value[PL_PARAM_STACK_SLOT_1] = 0.0f;
+    pb.value[PL_PARAM_STACK_SLOT_2] = 4.0f;
+    pb.value[PL_PARAM_STACK_SLOT_3] = 7.0f;
+    pb.value[PL_PARAM_STACK_SLOT_4] = 12.0f;
+    pb.value[PL_PARAM_STACK_FILL] = 0.0f;
+    pb.value[PL_PARAM_MAX_VOICES] = 4.0f;
+    pb.value[PL_PARAM_DRY_WET] = 100.0f;
+    pb.value[PL_PARAM_MIDI_OUT_ENABLED] = 1.0f;
+    pb.value[PL_PARAM_MIDI_OUT_MODE] = 2.0f;
+    pb.value[PL_PARAM_MPE_OUT_BEND_RANGE] = 48.0f;
+
+    inst = pl_instance_create();
+    if (inst == NULL) {
+        check(0, "MO7c create", NULL);
+        return;
+    }
+    pl_instance_prepare(inst, (double)MO_SR, MO_BLK, 1, 1, &pb);
+    pl_instance_service(inst);
+    pl_instance_service(inst);
+    stats_reset(&stats);
+
+    while (pos + MO_BLK <= total) {
+        int nEv, i;
+        fill_sine(inBuf, MO_BLK, 440.0, 0.30f, &phase);
+        nEv = run_instance_block(inst, &pb, inBuf, outBuf, MO_BLK, evs, PL_INSTANCE_MAX_OUT_EVENTS);
+        for (i = 0; i < nEv; ++i)
+            stats_apply(&stats, &evs[i].event, blkIdx);
+        ++blkIdx;
+        pos += MO_BLK;
+    }
+    pl_instance_get_ui(inst, &ui);
+    {
+        char detail[160];
+        snprintf(detail, sizeof(detail),
+                 "memberOn=%d masterOn=%d handshake=%d bend=%d cc74=%d "
+                 "active=%d",
+                 stats.noteOnMember, stats.noteOnMaster, stats.firstHandshakeBlock,
+                 stats.bendMember, stats.cc74Member, ui.midiOutActiveVoices);
+        check(stats.mcmEnableCount >= 1 && stats.firstHandshakeBlock > 0 &&
+                  stats.noteOnMember > 0 && stats.noteOnMaster == 0 && stats.bendMember > 0 &&
+                  stats.cc74Member > 0 && ui.midiOutActiveVoices >= 1 &&
+                  ui.midiOutClippedVoices == 0,
+              "MO7c1 Fixed Stack emits MPE events on member channels", detail);
+    }
+    check(!instance_dropped_total(inst), "MO7c2 zero dropped events", "bounded buffers");
+    pl_instance_destroy(&inst);
+}
+
+static void test_mo7_freeze(void)
+{
+    PL_ParamBlock pb;
+    PL_Instance* inst;
+    EvStats stats;
+    float inBuf[MO_BLK], outBuf[MO_BLK];
+    PL_MidiOutEvent evs[PL_INSTANCE_MAX_OUT_EVENTS];
+    double phase = 0.0;
+    int pos, blkIdx = 0;
+    int sawFrozen = 0;
+    PL_UiState ui;
+
+    printf("\n[MO7d] PL_Instance Audio Freeze (Voices MPE)\n");
+    init_param_block(&pb);
+    pb.value[PL_PARAM_ENGINE_MOTOR] = 3.0f;
+    pb.value[PL_PARAM_PITCH_SOURCE] = 4.0f;
+    pb.value[PL_PARAM_HARMONY_KEY] = 0.0f;
+    pb.value[PL_PARAM_HARMONY_SCALE] = 0.0f;
+    pb.value[PL_PARAM_HARMONY_VOICING] = 10.0f; /* SATB */
+    pb.value[PL_PARAM_HARMONY_TRACK] = 100.0f;
+    pb.value[PL_PARAM_MAX_VOICES] = 8.0f;
+    pb.value[PL_PARAM_DRY_WET] = 100.0f;
+    pb.value[PL_PARAM_MIDI_OUT_ENABLED] = 1.0f;
+    pb.value[PL_PARAM_MIDI_OUT_MODE] = 2.0f;
+    pb.value[PL_PARAM_MPE_OUT_BEND_RANGE] = 48.0f;
+
+    inst = pl_instance_create();
+    if (inst == NULL) {
+        check(0, "MO7d create", NULL);
+        return;
+    }
+    pl_instance_prepare(inst, (double)MO_SR, MO_BLK, 1, 1, &pb);
+    pl_instance_service(inst);
+    pl_instance_service(inst);
+    stats_reset(&stats);
+
+    /* Warm-up + capture + commit while the 440 Hz tone is present. */
+    pos = 0;
+    {
+        int holdOn = 0;
+        int holdOff = 0;
+        while (pos < (int)(0.7 * (double)MO_SR)) {
+            int nEv, i;
+            fill_sine(inBuf, MO_BLK, 440.0, 0.30f, &phase);
+            if (!holdOn && pos >= (int)(0.35 * (double)MO_SR)) {
+                pl_instance_freeze_ui_hold(inst, 1);
+                holdOn = 1;
+            }
+            if (!holdOff && pos >= (int)(0.60 * (double)MO_SR)) {
+                pl_instance_freeze_ui_hold(inst, 0);
+                holdOff = 1;
+            }
+            nEv = run_instance_block(inst, &pb, inBuf, outBuf, MO_BLK, evs,
+                                     PL_INSTANCE_MAX_OUT_EVENTS);
+            for (i = 0; i < nEv; ++i)
+                stats_apply(&stats, &evs[i].event, blkIdx);
+            ++blkIdx;
+            pos += MO_BLK;
+        }
+    }
+    /* Let the captured loop commit, then run silence for > 150 ms. */
+    while (pos < (int)(1.25 * (double)MO_SR)) {
+        int nEv, i;
+        memset(inBuf, 0, sizeof(inBuf));
+        nEv = run_instance_block(inst, &pb, inBuf, outBuf, MO_BLK, evs, PL_INSTANCE_MAX_OUT_EVENTS);
+        for (i = 0; i < nEv; ++i)
+            stats_apply(&stats, &evs[i].event, blkIdx);
+        ++blkIdx;
+        pos += MO_BLK;
+    }
+    pl_instance_get_ui(inst, &ui);
+    sawFrozen = (ui.freezeState == PL_FREEZE_STATE_FROZEN) ? 1 : 0;
+    {
+        char detail[192];
+        snprintf(detail, sizeof(detail),
+                 "freezeState=%d capturedF0=%.1f active=%d clipped=%d "
+                 "memberOn=%d",
+                 ui.freezeState, (double)ui.freezeCapturedF0, ui.midiOutActiveVoices,
+                 ui.midiOutClippedVoices, stats.noteOnMember);
+        check(sawFrozen && ui.freezeCapturedF0 > 20.0f, "MO7d1 Audio Freeze captured and frozen",
+              detail);
+        check(stats.mcmEnableCount >= 1 && stats.firstHandshakeBlock > 0 &&
+                  stats.noteOnMember > 0 && stats.noteOnMaster == 0 &&
+                  ui.midiOutActiveVoices >= 1 && ui.midiOutClippedVoices == 0,
+              "MO7d2 frozen vowel keeps MPE voices alive after 200 ms silence", detail);
+    }
+    check(!instance_dropped_total(inst), "MO7d3 zero dropped events", "freeze integration");
+    pl_instance_destroy(&inst);
+}
+
+/* --- main ----------------------------------------------------------------- */
+
+int main(void)
+{
+    printf("PitchLab WP-87a MPE-Out tests (MO1..MO7)\n");
+
+    test_mo1();
+    test_mo2();
+    test_mo3();
+    test_mo4();
+    test_mo5();
+    test_mo6();
+
+    printf("\n[MO7] PL_Instance Harmony/Freeze Integration\n");
+    test_mo7_satb();
+    test_mo7_custom_choir(64);
+    test_mo7_custom_choir(256);
+    test_mo7_custom_choir(1024);
+    test_mo7_fixed_stack();
+    test_mo7_freeze();
+
+    printf("\nSUMMARY: %d failure(s)\n", g_failures);
+    return g_failures ? 1 : 0;
+}

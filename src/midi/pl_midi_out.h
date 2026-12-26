@@ -26,11 +26,13 @@ extern "C" {
 #endif
 
 typedef enum {
-    PL_MIDI_NOTE_ON        = 1,
-    PL_MIDI_NOTE_OFF       = 2,
-    PL_MIDI_PITCH_BEND     = 3,
-    PL_MIDI_ALL_NOTES_OFF  = 4,   /* CC 123 */
-    PL_MIDI_ALL_SOUND_OFF  = 5    /* CC 120 */
+    PL_MIDI_NOTE_ON = 1,
+    PL_MIDI_NOTE_OFF = 2,
+    PL_MIDI_PITCH_BEND = 3,
+    PL_MIDI_ALL_NOTES_OFF = 4, /* CC 123 */
+    PL_MIDI_ALL_SOUND_OFF = 5, /* CC 120 */
+    PL_MIDI_CC = 6, /* Control Change: note = CC# (0..127), velocity = val (0..127) */
+    PL_MIDI_CHANNEL_PRESSURE = 7 /* Channel Pressure: velocity = val (0..127) */
 } PL_MidiEventType;
 
 typedef struct {

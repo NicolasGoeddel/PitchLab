@@ -325,6 +325,7 @@ set_source_files_properties(
 add_library(pl_midi STATIC
     src/midi/pl_midi_out.c
     src/midi/pl_midi_delay.c
+    src/midi/pl_mpe_out.c
     src/midi/pl_bend.c
 )
 
@@ -338,6 +339,7 @@ target_link_libraries(pl_midi PUBLIC pl_analysis)
 set_source_files_properties(
     src/midi/pl_midi_out.c
     src/midi/pl_midi_delay.c
+    src/midi/pl_mpe_out.c
     src/midi/pl_bend.c
     PROPERTIES COMPILE_OPTIONS "${PL_WARN_FLAGS}"
 )

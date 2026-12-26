@@ -207,12 +207,20 @@ void pl_inst_apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mod
          * es gibt keinen zu spiegelnden Zielwert. */
         break;
 
+    case PL_PARAM_MIDI_OUT_MODE:
+        /* WP-87a: blocklokal im Audio-Thread gelesen (process); kein Rebuild. */
+        break;
+
     case PL_PARAM_BEND_RANGE:
     {
         const int range = (int)(value + 0.5f);
         if (s->midiOut != NULL)  pl_midi_out_setBendRange(s->midiOut, range);
         break;
     }
+
+    case PL_PARAM_MPE_OUT_BEND_RANGE:
+        if (s->mpeOut != NULL) pl_mpe_out_set_bend_range(s->mpeOut, (int)(value + 0.5f));
+        break;
 
     case PL_PARAM_PITCH_SOURCE:
     {
@@ -292,11 +300,13 @@ void pl_inst_apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mod
     case PL_PARAM_VELOCITY_FLOOR:
         if (s->midiOut != NULL)
             pl_midi_out_setVelocityFloorDb(s->midiOut, value);
+        if (s->mpeOut != NULL) pl_mpe_out_set_velocity_floor_db(s->mpeOut, value);
         break;
 
     case PL_PARAM_VELOCITY_CEILING:
         if (s->midiOut != NULL)
             pl_midi_out_setVelocityCeilingDb(s->midiOut, value);
+        if (s->mpeOut != NULL) pl_mpe_out_set_velocity_ceiling_db(s->mpeOut, value);
         break;
 
     case PL_PARAM_ENGINE_MOTOR:

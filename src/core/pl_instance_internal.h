@@ -15,6 +15,7 @@
 #include "pl_pitch_detect.h"
 #include "pl_reference_track.h"
 #include "pl_midi_out.h"
+#include "pl_mpe_out.h"
 #include "pl_midi_delay.h"
 #include "pl_midi_types.h"
 #include "pl_bend.h"
@@ -107,7 +108,10 @@ struct PL_Instance {
 
     PL_PitchDetector* detector;
     PL_MidiOut*       midiOut;
+    PL_MpeOut* mpeOut;
     PL_MidiDelay*     midiDelay;
+    /* WP-87a: audio-thread only; previous block's MIDI-Out mode. */
+    int prevMidiOutMode;
     PL_PitchDetector* refDetector;
     PL_ReferenceTrack* refTrack;
     PL_Bend           bend;
@@ -250,6 +254,9 @@ struct PL_Instance {
     _Atomic int   uiVoiced;
     _Atomic int   uiMidiNote;
     _Atomic int   uiBend14;
+    /* WP-87a: multi-voice / MPE MIDI-Out telemetry. */
+    _Atomic int uiMidiOutActiveVoices;
+    _Atomic int uiMidiOutClippedVoices;
     _Atomic int   uiLatency;
     _Atomic int   uiPlayedNote;
     _Atomic float uiRefF0;

@@ -146,6 +146,17 @@ static void buildMidiOut(const PL_MidiEvent& e, MidiEvent& me, uint32_t frame)
         me.data[1] = 120;
         me.data[2] = 0;
         break;
+    case PL_MIDI_CC:
+        me.data[0] = static_cast<uint8_t>(0xB0 | (ch - 1));
+        me.data[1] = static_cast<uint8_t>(e.note & 0x7F);
+        me.data[2] = static_cast<uint8_t>(e.velocity & 0x7F);
+        break;
+    case PL_MIDI_CHANNEL_PRESSURE:
+        me.size = 2;
+        me.data[0] = static_cast<uint8_t>(0xD0 | (ch - 1));
+        me.data[1] = static_cast<uint8_t>(e.velocity & 0x7F);
+        me.data[2] = 0;
+        break;
     default:
         me.size = 0;
         break;
@@ -157,7 +168,7 @@ static void buildMidiOut(const PL_MidiEvent& e, MidiEvent& me, uint32_t frame)
 // ---------------------------------------------------------------------------
 
 PitchLabDpfPlugin::PitchLabDpfPlugin()
-    : Plugin(PL_PARAM_COUNT, 0, 9)  // 103 parameters, 0 programs, 9 states
+    : Plugin(PL_PARAM_COUNT, 0, 9) // 105 parameters, 0 programs, 9 states
 {
     instance = pl_instance_create();
 
@@ -1074,6 +1085,11 @@ void PitchLabDpfPlugin::testResetOfflineDetector()
 {
     offlineDetector_.reset();
     bridge.publishOfflineBounce(false, 0);
+}
+
+void PitchLabDpfPlugin::testBuildMidiOut(const PL_MidiEvent& e, MidiEvent& me)
+{
+    buildMidiOut(e, me, 0u);
 }
 
 #endif // PL_DPF_TEST_HOOKS

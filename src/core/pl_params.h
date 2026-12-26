@@ -234,6 +234,12 @@ typedef enum {
     PL_PARAM_HARMONY_SLOT_14,
     PL_PARAM_HARMONY_SLOT_15,
     PL_PARAM_HARMONY_SLOT_16,
+    /* WP-87a: Multi-voice MIDI-Out & MPE-Out (Lower Zone). Appended at the end
+     * (total 105); existing IDs/indices 0..102 unchanged. Default 0 (Pitch
+     * Detect) keeps all existing presets, MIDI-Out tests, and audio baselines
+     * 100 % bit-identical. */
+    PL_PARAM_MIDI_OUT_MODE,
+    PL_PARAM_MPE_OUT_BEND_RANGE,
     PL_PARAM_COUNT
 } PL_ParamId;
 

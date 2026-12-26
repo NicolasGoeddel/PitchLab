@@ -548,11 +548,19 @@ static void add_out_event(PL_MidiOutEvent* arr, int max, int* count,
     (*count)++;
 }
 
+/* WP-87a: push one MIDI event into the latency-compensated ring (audio path). */
+static void push_delay_event(PL_Instance* s, long long emitSample, const PL_MidiEvent* ev)
+{
+    if (s->midiDelay == NULL || ev == NULL) return;
+    if (!pl_midi_delay_push(s->midiDelay, emitSample, ev))
+        atomic_fetch_add_explicit(&s->dropped[PL_EVENT_DELAY], 1ull, memory_order_relaxed);
+}
 
 /* Block-local context shared across instance_process_chunk() phases. */
 typedef struct {
     int doPanic;
     int panicClearsChord;
+    int midiOutMode;
     int freeMode;
     int refPolyMode;
     int polyMode;
@@ -821,6 +829,36 @@ static void chunk_run_analysis(PL_Instance* s, PL_ChunkCtx* c,
     PL_PitchResult hopRes[PL_PITCH_DETECT_MAX_BLOCK_HOPS];
     int hopPos[PL_PITCH_DETECT_MAX_BLOCK_HOPS];
     int nHops = 0;
+
+    /* WP-87a: MIDI-Out mode transition cleanup. prevMidiOutMode is updated at
+     * the end of chunk_render_and_publish(), so here it still holds the mode
+     * of the previous block. */
+    if (s->prevMidiOutMode == PL_MIDI_OUT_MODE_PITCH_DETECT &&
+        c->midiOutMode != PL_MIDI_OUT_MODE_PITCH_DETECT) {
+        if (s->midiOut != NULL) {
+            if (pl_midi_out_getActiveNote(s->midiOut) >= 0) {
+                PL_MidiEvent tev[8];
+                const int np = pl_midi_out_panic(s->midiOut, tev, 8);
+                int k;
+                for (k = 0; k < np; ++k)
+                    push_delay_event(s, s->absSample, &tev[k]);
+            } else {
+                pl_midi_out_reset(s->midiOut);
+            }
+        }
+        atomic_store_explicit(&s->uiMidiNote, -1, memory_order_relaxed);
+        atomic_store_explicit(&s->uiBend14, 8192, memory_order_relaxed);
+    } else if (s->prevMidiOutMode != PL_MIDI_OUT_MODE_PITCH_DETECT &&
+               c->midiOutMode == PL_MIDI_OUT_MODE_PITCH_DETECT) {
+        if (s->mpeOut != NULL) {
+            PL_MidiEvent tev[128];
+            const int np = pl_mpe_out_deactivate(s->mpeOut, tev, 128);
+            int k;
+            for (k = 0; k < np; ++k)
+                push_delay_event(s, s->absSample, &tev[k]);
+        }
+    }
+
     /* WP-33/WP-46 Schritt 6: Der Audio-Thread FORDERT nur an (atomar,
      * allokationsfrei) - er baut nichts. Ein Kanalwunsch bleibt im Poly-Pfad
      * latent; die aktive Engine laeuft unveraendert weiter. */
@@ -990,7 +1028,8 @@ static void chunk_run_analysis(PL_Instance* s, PL_ChunkCtx* c,
                 }
             }
 
-            if (s->midiOut != NULL && !c->doPanic) {
+            if (s->midiOut != NULL && !c->doPanic &&
+                c->midiOutMode == PL_MIDI_OUT_MODE_PITCH_DETECT) {
                 const int enabled = pl_inst_bget(s, PL_PARAM_MIDI_OUT_ENABLED) > 0.5f;
                 const float hopSec = pl_pitch_detect_get_hop_seconds(s->detector);
                 int h;
@@ -2189,10 +2228,16 @@ static void chunk_render_and_publish(PL_Instance* s, PL_ChunkCtx* c,
                                      int maxOutEvents, int* nOutEvents)
 {
 /* ---- P4: Latenz-kompensierte MIDI-Events in den Ausgang ---- */
-if (c->doPanic && s->midiOut != NULL) {
-    PL_MidiEvent pev[8];
-    const int np = pl_midi_out_panic(s->midiOut, pev, 8);
+if (c->doPanic) {
+    PL_MidiEvent pev[96];
+    int np = 0;
     int k;
+    if (c->midiOutMode == PL_MIDI_OUT_MODE_PITCH_DETECT) {
+        if (s->midiOut != NULL) np = pl_midi_out_panic(s->midiOut, pev, 96);
+    } else {
+        if (s->mpeOut != NULL) np = pl_mpe_out_panic(s->mpeOut, pev, 96);
+        if (s->midiOut != NULL) pl_midi_out_reset(s->midiOut);
+    }
     if (s->midiDelay != NULL)
         pl_midi_delay_reset(s->midiDelay);
     for (k = 0; k < np; ++k)
@@ -2201,6 +2246,101 @@ if (c->doPanic && s->midiOut != NULL) {
     atomic_store_explicit(&s->uiMidiNote, -1, memory_order_relaxed);
     atomic_store_explicit(&s->uiBend14, 8192, memory_order_relaxed);
 }
+
+/* WP-87a: Multi-Voice / MPE MIDI-Out. Runs after chunk_dispatch_midi_and_modes()
+ * has updated PL_VoicePool and before the latency-compensated delay ring is
+ * drained. Stack-only, allocation-free. */
+if (c->midiOutMode != PL_MIDI_OUT_MODE_PITCH_DETECT && s->mpeOut != NULL && !c->doPanic) {
+    PL_MpeFrame mf;
+    const PL_PitchResult* lastRes =
+        (s->detector != NULL) ? pl_pitch_detect_last(s->detector) : NULL;
+    int fixedRefNote = s->frame.fixedReferenceNote;
+    int hasDiscreteTarget;
+    int isFixedRootMidi;
+    int v;
+    float a4;
+    float baseF0 = 0.0f;
+    float humFormant[PL_HUMANIZE_MAX_VOICES];
+    float humGain[PL_HUMANIZE_MAX_VOICES];
+    float dtSec;
+    int cnt;
+
+    memset(&mf, 0, sizeof(mf));
+    mf.enabled = (pl_inst_bget(s, PL_PARAM_MIDI_OUT_ENABLED) > 0.5f) ? 1 : 0;
+    mf.mode = c->midiOutMode;
+    isFixedRootMidi =
+        ((c->polyMode || c->monoPolyMode) && s->frame.reference == PL_REF_FIXED_A4) ? 1 : 0;
+    mf.audioGated = isFixedRootMidi ? 0 : 1;
+    a4 = (s->frame.a4 > 0.0f && isfinite(s->frame.a4)) ? s->frame.a4 : 440.0f;
+
+    if (c->freezeActiveNow && c->freezeStateNow == PL_FREEZE_STATE_FROZEN &&
+        s->freezeCapturedF0 > 20.0f) {
+        baseF0 = s->freezeCapturedF0;
+        mf.voiced = 1;
+        mf.rms = (s->frame.rms > 0.25f) ? s->frame.rms : 0.25f;
+    } else {
+        const float confGate = pl_inst_bget(s, PL_PARAM_CONFIDENCE_GATE);
+        baseF0 = (lastRes != NULL && lastRes->f0Fast > 0.0f)
+                     ? lastRes->f0Fast
+                     : ((lastRes != NULL) ? lastRes->f0 : 0.0f);
+        mf.voiced = (lastRes != NULL && lastRes->voiced != 0 && lastRes->confidence >= confGate &&
+                     baseF0 > 0.0f)
+                        ? 1
+                        : 0;
+        mf.rms = (lastRes != NULL && isfinite(lastRes->rms)) ? lastRes->rms : 0.0f;
+    }
+
+    for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+        humFormant[v] = 0.0f;
+        humGain[v] = 1.0f;
+    }
+    if (s->polySwap != NULL)
+        pl_poly_swap_get_humanize_telemetry(s->polySwap, NULL, NULL, humFormant, humGain);
+
+    hasDiscreteTarget =
+        (c->harmonyScaleMode || c->harmonyChordMode || c->polyMode || c->monoPolyMode) ? 1 : 0;
+    for (v = 0; v < PL_MAX_VOICES && v < PL_MPE_MAX_VOICES; ++v) {
+        PL_MpeVoiceSnap* snap = &mf.voice[v];
+        int st = PL_VOICE_IDLE;
+        float fac = 0.0f;
+        if (s->polySwap != NULL) {
+            st = pl_poly_swap_voice_state(s->polySwap, v);
+            fac = pl_poly_swap_voice_factor(s->polySwap, v);
+            if (st == PL_VOICE_ACTIVE && !(fac > 0.0f))
+                fac = pl_poly_swap_voice_smoothed_factor(s->polySwap, v);
+        }
+        snap->active = (st == PL_VOICE_ACTIVE) ? 1 : 0;
+        snap->targetNote =
+            hasDiscreteTarget
+                ? ((s->polySwap != NULL) ? pl_poly_swap_voice_note(s->polySwap, v) : -1)
+                : -1;
+        snap->formantPct = humFormant[v];
+        snap->gainScale = (isfinite(humGain[v]) && humGain[v] > 0.0f) ? humGain[v] : 1.0f;
+        if (isFixedRootMidi) {
+            snap->continuousMidi = (fac > 0.0f && isfinite(fac))
+                                       ? ((float)fixedRefNote + 12.0f * log2f(fac * (a4 / 440.0f)))
+                                       : (float)snap->targetNote;
+        } else if (baseF0 > 0.0f && fac > 0.0f && isfinite(fac)) {
+            snap->continuousMidi = 69.0f + 12.0f * log2f((baseF0 * fac) / a4);
+        } else {
+            snap->continuousMidi = -1.0f;
+        }
+    }
+    mf.nVoices = PL_MAX_VOICES;
+
+    dtSec = (s->sampleRate > 0.0) ? (float)((double)nSamples / s->sampleRate) : 0.0f;
+    {
+        PL_MidiEvent mevs[128];
+        int k;
+        cnt = pl_mpe_out_process(s->mpeOut, &mf, dtSec, mevs, 128);
+        if (cnt >= 128)
+            atomic_fetch_add_explicit(&s->dropped[PL_EVENT_MIDI_OUT], 1ull, memory_order_relaxed);
+        for (k = 0; k < cnt; ++k)
+            push_delay_event(s, s->absSample, &mevs[k]);
+    }
+}
+
+s->prevMidiOutMode = c->midiOutMode;
 
 /* WP-114/WP-114b: Freeze-Telemetrie fuer die UI spiegeln (entspannte
  * Atomics; Wellenform nur bei Aufnahme oder Zustandswechsel, mit
@@ -2278,10 +2418,9 @@ if (c->evDropped > 0 && s->polySwap != NULL) {
 }
 
 if (s->midiDelay != NULL) {
-    PL_MidiEvent outEvs[64];
-    int offsets[64];
-    const int nDel = pl_midi_delay_pop(s->midiDelay, s->absSample,
-                                       nSamples, outEvs, offsets, 64);
+    PL_MidiEvent outEvs[256];
+    int offsets[256];
+    const int nDel = pl_midi_delay_pop(s->midiDelay, s->absSample, nSamples, outEvs, offsets, 256);
     int k;
     for (k = 0; k < nDel; ++k)
         add_out_event(outEvents, maxOutEvents, nOutEvents,
@@ -2375,6 +2514,19 @@ if (c->polyMode || c->freeMode || c->refPolyMode || c->monoPolyMode
     atomic_store_explicit(&s->uiTransientEnv, 0.0f, memory_order_relaxed);
     pl_inst_reset_ui_humanize_atomics(s);
 }
+/* WP-87a: MIDI-Out live telemetry (inside the same seqlock snapshot). */
+{
+    int midiActive = 0;
+    int midiClipped = 0;
+    if (c->midiOutMode == PL_MIDI_OUT_MODE_PITCH_DETECT) {
+        midiActive = (s->midiOut != NULL && pl_midi_out_getActiveNote(s->midiOut) >= 0) ? 1 : 0;
+    } else if (s->mpeOut != NULL) {
+        midiActive = pl_mpe_out_active_voice_count(s->mpeOut);
+        midiClipped = pl_mpe_out_clipped_voice_count(s->mpeOut);
+    }
+    atomic_store_explicit(&s->uiMidiOutActiveVoices, midiActive, memory_order_relaxed);
+    atomic_store_explicit(&s->uiMidiOutClippedVoices, midiClipped, memory_order_relaxed);
+}
 PL_FENCE_RELEASE();
 atomic_store_explicit(&s->uiSeq, c->uiSeq0 + 2u, memory_order_relaxed);
 
@@ -2428,6 +2580,7 @@ static int instance_process_chunk(PL_Instance* s,
     ctx.chordQualityNow  = PL_CHORD_NONE;
 
     ctx.srcBlock = (int)(pl_inst_bget(s, PL_PARAM_PITCH_SOURCE) + 0.5f);
+    ctx.midiOutMode = pl_inst_clamp((int)(pl_inst_bget(s, PL_PARAM_MIDI_OUT_MODE) + 0.5f), 0, 2);
     pl_router_plan_for_source(ctx.srcBlock, &s->blockPlan);
 
     s->frame.blockIndex = ++s->blockCounter;

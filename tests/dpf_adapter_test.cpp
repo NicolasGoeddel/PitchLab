@@ -1,5 +1,5 @@
 /*
- * PitchLab - DPF adapter tests (Package I): DPF1..DPF12.
+ * PitchLab - DPF adapter tests (Package I): DPF1..DPF22.
  *
  * Built only when PL_WITH_DPF=ON and PL_BUILD_TESTS=ON. The plugin class is
  * compiled with PL_DPF_TEST_HOOKS, which exposes deterministic prepare/run/
@@ -86,8 +86,8 @@ void testDpf1Parameters()
 
     PitchLabDpfPlugin plugin;
 
-    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 103,
-          "PL_PARAM_COUNT == 103 == pl_params_count()");
+    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 105,
+          "PL_PARAM_COUNT == 105 == pl_params_count()");
 
     bool allOk = true;
     for (int i = 0; i < PL_PARAM_COUNT; ++i)
@@ -142,7 +142,7 @@ void testDpf1Parameters()
             if (static_cast<int>(p.enumValues.count) != 0) allOk = false;
         }
     }
-    check(allOk, "alle 103 Parameter: symbol/name/min/max/def/hints/enumValues");
+    check(allOk, "alle 105 Parameter: symbol/name/min/max/def/hints/enumValues");
 
     /* WP-116: harmonySlot9..16 roundtrip cleanly (non-contiguous enum gap!). */
     {
@@ -1875,8 +1875,8 @@ void testDpf12MetadataAndUiState()
     check(stateIs("uiPitchZoom", "5") && plugin.uiSavedPitchZoom() == 5,
           "uiPitchZoom 99 -> 5 geklemmt (Full)");
 
-    /* The parameter contract is extended by WP-116 only at the very end. */
-    check(PL_PARAM_COUNT == 103, "PL_PARAM_COUNT ist 103 (WP-116)");
+    /* The parameter contract is appended only at the very end (WP-88 ..). */
+    check(PL_PARAM_COUNT == 105, "PL_PARAM_COUNT ist 105 (WP-87a)");
 }
 
 // ---------------------------------------------------------------------------
@@ -2988,11 +2988,152 @@ void testDpf21X11ResizePolicy()
     }
 }
 
+// ---------------------------------------------------------------------------
+// DPF22 - WP-87a: Multi-Voice MIDI-Out & MPE-Out
+// ---------------------------------------------------------------------------
+void testDpf22MpeOut()
+{
+    std::printf("DPF22 - Multi-Voice MIDI-Out & MPE-Out (WP-87a)\n");
+
+    PitchLabDpfPlugin plugin;
+
+    /* Parameter contract: exact symbol, range, default and enum strings. */
+    {
+        Parameter pMode;
+        plugin.testInitParameter(PL_PARAM_MIDI_OUT_MODE, pMode);
+        const PL_ParamDesc* const dBend = pl_params_at(PL_PARAM_MPE_OUT_BEND_RANGE);
+        check(dBend != nullptr, "DPF22a: mpeOutBendRange descriptor present");
+        check(std::strcmp(static_cast<const char*>(pMode.symbol), "midiOutMode") == 0 &&
+                  std::strcmp(static_cast<const char*>(pMode.name), "MIDI Out Mode") == 0 &&
+                  near(pMode.ranges.min, 0.0f) && near(pMode.ranges.max, 2.0f) &&
+                  near(pMode.ranges.def, 0.0f) && (pMode.hints & kParameterIsInteger) != 0 &&
+                  pMode.enumValues.count == 3 &&
+                  std::strcmp(static_cast<const char*>(pMode.enumValues.values[0].label),
+                              "Pitch Detect") == 0 &&
+                  std::strcmp(static_cast<const char*>(pMode.enumValues.values[1].label),
+                              "Voices (MIDI)") == 0 &&
+                  std::strcmp(static_cast<const char*>(pMode.enumValues.values[2].label),
+                              "Voices (MPE)") == 0,
+              "DPF22b: midiOutMode symbol/range/default/choices");
+
+        Parameter pBend;
+        plugin.testInitParameter(PL_PARAM_MPE_OUT_BEND_RANGE, pBend);
+        check(std::strcmp(static_cast<const char*>(pBend.symbol), "mpeOutBendRange") == 0 &&
+                  std::strcmp(static_cast<const char*>(pBend.name), "MPE Out Bend") == 0 &&
+                  near(pBend.ranges.min, 1.0f) && near(pBend.ranges.max, 96.0f) &&
+                  near(pBend.ranges.def, 48.0f) && (pBend.hints & kParameterIsInteger) != 0,
+              "DPF22c: mpeOutBendRange symbol/range/default");
+    }
+
+    /* Channel Pressure builds a 2-byte 0xDn message; CC is 3-byte 0xBn. */
+    {
+        PL_MidiEvent ev{};
+        ev.type = PL_MIDI_CHANNEL_PRESSURE;
+        ev.channel = 3;
+        ev.velocity = 77;
+        MidiEvent me{};
+        plugin.testBuildMidiOut(ev, me);
+        check(me.size == 2 && me.data[0] == 0xD2 && me.data[1] == 77,
+              "DPF22d: PL_MIDI_CHANNEL_PRESSURE -> 2-byte 0xD2 message");
+        PL_MidiEvent cc{};
+        cc.type = PL_MIDI_CC;
+        cc.channel = 4;
+        cc.note = 74;
+        cc.velocity = 96;
+        plugin.testBuildMidiOut(cc, me);
+        check(me.size == 3 && me.data[0] == 0xB3 && me.data[1] == 74 && me.data[2] == 96,
+              "DPF22e: PL_MIDI_CC -> 3-byte 0xB3 CC74 message");
+    }
+
+    /* Scale SATB + Voices (MPE): RPN/CC74, member pitch bends and member
+     * Note-Ons on channels 2..5 arrive via the adapter MIDI-out sink. */
+    plugin.testPrepare(48000.0, kBlock);
+    plugin.testSetParameter(PL_PARAM_PITCH_SOURCE, 4.0f); // Scale
+    plugin.testSetParameter(PL_PARAM_ENGINE_MOTOR, 3.0f); // WSOLA
+    plugin.testSetParameter(PL_PARAM_HARMONY_KEY, 0.0f); // C
+    plugin.testSetParameter(PL_PARAM_HARMONY_SCALE, 0.0f); // Major
+    plugin.testSetParameter(PL_PARAM_HARMONY_VOICING, 10.0f); // SATB Choir
+    plugin.testSetParameter(PL_PARAM_HARMONY_TRACK, 100.0f);
+    plugin.testSetParameter(PL_PARAM_MAX_VOICES, 8.0f);
+    plugin.testSetParameter(PL_PARAM_DRY_WET, 100.0f);
+    plugin.testSetParameter(PL_PARAM_MIDI_OUT_ENABLED, 1.0f);
+    plugin.testSetParameter(PL_PARAM_MIDI_OUT_MODE, 2.0f); // Voices (MPE)
+    plugin.testSetParameter(PL_PARAM_MPE_OUT_BEND_RANGE, 48.0f);
+    for (int i = 0; i < 8; ++i)
+        plugin.testService();
+
+    std::vector<float> inL(kBlock), inR(kBlock, 0.0f);
+    std::vector<float> outL(kBlock), outR(kBlock, 0.0f);
+    const float* ip[2] = {inL.data(), inR.data()};
+    float* op[2] = {outL.data(), outR.data()};
+
+    const double twoPi = 6.28318530717958647692;
+    const double inc = twoPi * 440.0 / 48000.0;
+    double phase = 0.0;
+    uint32_t nOut = 0;
+    MidiEvent midiOut[256];
+
+    bool sawRpn = false;
+    bool sawCc74 = false;
+    bool sawBendE1toE4 = false;
+    bool sawNoteOn91to94 = false;
+    bool noteOnOtherChannel = false;
+    bool rpnIsThreeByte = true;
+    bool bendIsThreeByte = true;
+
+    for (int b = 0; b < 420; ++b) {
+        for (int i = 0; i < kBlock; ++i)
+            inL[static_cast<size_t>(i)] =
+                0.30f * static_cast<float>(std::sin(phase + inc * static_cast<double>(i)));
+        phase = std::fmod(phase + inc * static_cast<double>(kBlock), twoPi);
+        plugin.testRun(ip, op, kBlock, nullptr, 0, midiOut, 256, &nOut);
+        for (uint32_t k = 0; k < nOut; ++k) {
+            const MidiEvent& me = midiOut[k];
+            if (me.size < 1) continue;
+            const uint8_t st = me.data[0];
+            const uint8_t hi = st & 0xF0;
+            const int ch = (st & 0x0F) + 1;
+            if (hi == 0xB0) {
+                if (me.data[1] == 101 || me.data[1] == 100 || me.data[1] == 6 || me.data[1] == 38) {
+                    if (ch == 1 || ch == 2) {
+                        if (me.size != 3)
+                            rpnIsThreeByte = false;
+                        else
+                            sawRpn = true;
+                    }
+                }
+                if (ch >= 2 && ch <= 5 && me.data[1] == 74) {
+                    if (me.size != 3)
+                        rpnIsThreeByte = false;
+                    else
+                        sawCc74 = true;
+                }
+            }
+            else if (hi == 0xE0) {
+                if (me.size != 3) bendIsThreeByte = false;
+                if (st >= 0xE1 && st <= 0xE4) sawBendE1toE4 = true;
+            }
+            else if (hi == 0x90 && me.data[2] != 0) {
+                if (st >= 0x91 && st <= 0x94)
+                    sawNoteOn91to94 = true;
+                else
+                    noteOnOtherChannel = true;
+            }
+        }
+    }
+
+    check(sawRpn && rpnIsThreeByte, "DPF22f: RPN/MCM handshake as 3-byte 0xB0 messages");
+    check(sawCc74, "DPF22g: CC74 timbre on member channels 2..5");
+    check(sawBendE1toE4 && bendIsThreeByte, "DPF22h: 3-byte member pitch bends on 0xE1..0xE4");
+    check(sawNoteOn91to94, "DPF22i: member Note-Ons on 0x91..0x94");
+    check(!noteOnOtherChannel, "DPF22j: no Note-On outside member channels 2..5 (Ch 1 is master)");
+}
+
 } // namespace
 
 int main()
 {
-    std::printf("PitchLab DPF-Adapter-Tests (DPF1..DPF15)\n\n");
+    std::printf("PitchLab DPF-Adapter-Tests (DPF1..DPF22)\n\n");
 
     setDefaultsForConstruction();
 
@@ -3018,6 +3159,7 @@ int main()
     testDpf19SidechainAudioPorts();
     testDpf20OfflineBounce();
     testDpf21X11ResizePolicy();
+    testDpf22MpeOut();
 
     std::printf("\n%s (%d Fehler)\n", (g_failures == 0) ? "ALLE TESTS BESTANDEN" : "FEHLER",
                 g_failures);

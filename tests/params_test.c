@@ -92,7 +92,9 @@ static const char* const kExpectedIds[] = {
     "envAttackMs", "envDecayMs", "envSustainPct", "envReleaseMs",
     /* WP-116: Custom-Choir-Slots 9..16, am Ende (gesamt 103). */
     "harmonySlot9", "harmonySlot10", "harmonySlot11", "harmonySlot12",
-    "harmonySlot13", "harmonySlot14", "harmonySlot15", "harmonySlot16"
+    "harmonySlot13", "harmonySlot14", "harmonySlot15", "harmonySlot16",
+    /* WP-87a: MIDI-Out-Modus und MPE-Bend-Range, am Ende (gesamt 105). */
+    "midiOutMode", "mpeOutBendRange"
 };
 
 static int is_automatable(const char* id)
@@ -207,9 +209,47 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 103);   /* WP-81a..WP-116 */
-    CHECK(pl_params_count() == 103);
+    CHECK(expectedCount == 105);   /* WP-81a..WP-116 + WP-87a */
+    CHECK(pl_params_count() == 105);
     CHECK(pl_params_count() == expectedCount);
+
+    /* WP-87a: MIDI-Out-Modus und MPE-Bend-Range (Indizes 103/104). */
+    {
+        static const char* const modeChoices[] =
+            { "Pitch Detect", "Voices (MIDI)", "Voices (MPE)" };
+        const PL_ParamDesc* d = pl_params_find("midiOutMode");
+        CHECK(d != NULL);
+        CHECK(d && d->type == PL_PARAM_CHOICE);
+        CHECK(d && d->min == 0.0 && d->max == 2.0 && d->def == 0.0);
+        CHECK(d && d->step == 1.0 && d->automatable == 0);
+        CHECK(d && strcmp(d->label, "MIDI Out Mode") == 0);
+        CHECK(d && strcmp(d->uiGroup, "MIDI") == 0);
+        CHECK(d && d->doc != NULL && d->doc[0] != '\0');
+        if (d && d->doc != NULL) {
+            CHECK(strstr(d->doc, "Voices (MPE)") != NULL);
+        }
+        CHECK(d && strings_equal(d->choices, d->nChoices, modeChoices, 3));
+        CHECK(strcmp(pl_params_choice_label(PL_PARAM_MIDI_OUT_MODE, 2),
+                     "Voices (MPE)") == 0);
+        CHECK(pl_params_index_of("midiOutMode") == 103);
+        CHECK(pl_params_index_of("midiOutMode") == PL_PARAM_MIDI_OUT_MODE);
+        CHECK(pl_params_target(PL_PARAM_MIDI_OUT_MODE) == PL_TARGET_MIDI_OUT);
+
+        d = pl_params_find("mpeOutBendRange");
+        CHECK(d != NULL);
+        CHECK(d && d->type == PL_PARAM_INT);
+        CHECK(d && d->min == 1.0 && d->max == 96.0 && d->def == 48.0);
+        CHECK(d && d->step == 1.0 && d->automatable == 0);
+        CHECK(d && strcmp(d->label, "MPE Out Bend") == 0);
+        CHECK(d && strcmp(d->unit, "st") == 0);
+        CHECK(d && strcmp(d->uiGroup, "MIDI") == 0);
+        CHECK(d && d->choices == NULL && d->nChoices == 0);
+        CHECK(pl_params_index_of("mpeOutBendRange") == 104);
+        CHECK(pl_params_index_of("mpeOutBendRange")
+              == PL_PARAM_MPE_OUT_BEND_RANGE);
+        CHECK(pl_params_target(PL_PARAM_MPE_OUT_BEND_RANGE)
+              == PL_TARGET_MIDI_OUT);
+    }
 
     /* WP-98/WP-99c: Metadaten des Formant-Spread-Parameters (0..50 %). */
     {
@@ -399,7 +439,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 103);
+    CHECK((int)PL_PARAM_COUNT == 105);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {

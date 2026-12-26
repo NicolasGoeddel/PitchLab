@@ -209,10 +209,13 @@ int pl_midi_delay_push(PL_MidiDelay* md,
     pl_midi_delay_apply_pending(md);
 
     if (md->count >= md->cap) {
-        /* Audit D2: Ueberlauf. Zuerst das aelteste PITCH_BEND verdraengen
-         * (unschaedlich, kein haengender Ton); erst wenn keins existiert, das
-         * aelteste NOTE_ON samt direkt folgendem NOTE_OFF. So wird ein
-         * eingehendes NOTE_OFF nie wegen einer Bend-Flut verworfen. */
+        /* Audit D2 / WP-87a: Ueberlauf. MPE-sichere Verdraengungsreihenfolge:
+         *   1. aeltestes PITCH_BEND (unschaedlich, kein haengender Ton),
+         *   2. aeltestes CHANNEL_PRESSURE oder CC74 (Timbre/Slide; RPN/MCM-
+         *      CCs 101/100/6/38 und All-Notes-/Sound-Off nie freiwillig),
+         *   3. aeltestes NOTE_ON samt direkt folgendem NOTE_OFF (nur wenn
+         *      beides auf Kanal UND Note passt).
+         * So bleibt ein eingehendes NOTE_OFF auch bei MPE-CC-Flut erhalten. */
         int k;
         int victim = -1;
         for (k = 0; k < md->count; k++) {
@@ -228,33 +231,51 @@ int pl_midi_delay_push(PL_MidiDelay* md,
         } else {
             for (k = 0; k < md->count; k++) {
                 int i = (md->head + k) % md->cap;
-                if (md->entries[i].ev.type == PL_MIDI_NOTE_ON) {
+                const int t = md->entries[i].ev.type;
+                if (t == PL_MIDI_CHANNEL_PRESSURE ||
+                    (t == PL_MIDI_CC && md->entries[i].ev.note == 74)) {
                     victim = k;
                     break;
                 }
             }
-            if (victim < 0) {
-                /* Kein verwerfbares Event (pathologisch): das neue Event wird
-                 * nicht aufgenommen -> als Verlust zaehlen. */
-                PL_ATOMIC_FETCH_ADD_RLX(&md->droppedEvents, 1);
-                return 0;
-            }
-            {
-                int victimIdx = (md->head + victim) % md->cap;
-                int victimNote = md->entries[victimIdx].ev.note;
-                int removed = 1;
+            if (victim >= 0) {
                 pl_delay_remove_at(md, victim);
-                /* Passendes Note-Off (jetzt an derselben Position) mitnehmen. */
-                if (victim < md->count) {
-                    int nextIdx = (md->head + victim) % md->cap;
-                    if (md->entries[nextIdx].ev.type == PL_MIDI_NOTE_OFF
-                        && md->entries[nextIdx].ev.note == victimNote) {
-                        pl_delay_remove_at(md, victim);
-                        removed++;
+                PL_ATOMIC_FETCH_ADD_RLX(&md->droppedEvents, 1);
+            } else {
+                for (k = 0; k < md->count; k++) {
+                    int i = (md->head + k) % md->cap;
+                    if (md->entries[i].ev.type == PL_MIDI_NOTE_ON) {
+                        victim = k;
+                        break;
                     }
                 }
-                /* WP-34: verworfene Events (Note-On + ggf. Note-Off) zaehlen. */
-                PL_ATOMIC_FETCH_ADD_RLX(&md->droppedEvents, removed);
+                if (victim < 0) {
+                    /* Kein verwerfbares Event (pathologisch): das neue Event
+                     * wird nicht aufgenommen -> als Verlust zaehlen. */
+                    PL_ATOMIC_FETCH_ADD_RLX(&md->droppedEvents, 1);
+                    return 0;
+                }
+                {
+                    int victimIdx = (md->head + victim) % md->cap;
+                    int victimNote = md->entries[victimIdx].ev.note;
+                    int victimCh = md->entries[victimIdx].ev.channel;
+                    int removed = 1;
+                    pl_delay_remove_at(md, victim);
+                    /* Passendes Note-Off (jetzt an derselben Position) nur
+                     * fuer Gleiche Note UND gleichen MPE-Kanal mitnehmen. */
+                    if (victim < md->count) {
+                        int nextIdx = (md->head + victim) % md->cap;
+                        if (md->entries[nextIdx].ev.type == PL_MIDI_NOTE_OFF &&
+                            md->entries[nextIdx].ev.note == victimNote &&
+                            md->entries[nextIdx].ev.channel == victimCh) {
+                            pl_delay_remove_at(md, victim);
+                            removed++;
+                        }
+                    }
+                    /* WP-34: verworfene Events (Note-On + ggf. Note-Off)
+                     * zaehlen. */
+                    PL_ATOMIC_FETCH_ADD_RLX(&md->droppedEvents, removed);
+                }
             }
         }
     }

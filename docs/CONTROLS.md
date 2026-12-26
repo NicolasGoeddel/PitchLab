@@ -395,6 +395,18 @@ _`midiOutEnabled` · bool · default on_
 
 Turns the audio-to-MIDI output on or off. When on, PitchLab sends notes and pitch bend to the host from the analysed audio. Disable it if you only want audio processing.
 
+### MIDI Out Mode
+
+_`midiOutMode` · choices: Pitch Detect, Voices (MIDI), Voices (MPE) · default Pitch Detect_
+
+Chooses how PitchLab sends the generated notes to MIDI. Pitch Detect keeps the classic monophonic MIDI stream on Channel 1, bit-identical to earlier versions. Voices (MIDI) sends all up to 16 voices as standard polyphonic MIDI on Channel 1 with no per-voice bend. Voices (MPE) uses the MPE Lower Zone: Channel 1 is the master channel (with the RPN 6 zone handshake) and Channels 2-16 carry up to 15 independent voices with per-voice pitch bend and CC74 timbre. When all 16 voices sound, the upper voice is clipped and the card warns you; compatible with Bitwig and other MPE synths.
+
+### MPE Out Bend
+
+_`mpeOutBendRange` · 1 to 96 · default 48_
+
+Sets the per-voice pitch-bend range for Voices (MPE) output. 1..96 semitones, default 48 semitones. It is announced to the host and receiving synth via MPE RPN 0 on the member channels, so micro-pitch and wide slides decode at the correct scale. It has no effect on audio and does not touch the classic 2-semitone MIDI Out Bend.
+
 ### MIDI Out Bend
 
 _`bendRange` · 1 to 24 · default 2_

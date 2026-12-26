@@ -94,6 +94,7 @@
 #include "pl_params.h"
 #include "pl_router.h"
 #include "pl_midi_out.h"
+#include "pl_mpe_out.h"
 #include "pl_midi_types.h"
 #include "pl_voice_pool.h"
 #include "pl_harmony.h"
@@ -105,7 +106,7 @@ extern "C" {
 
 #define PL_INSTANCE_MAX_CHANNELS   (2)
 #define PL_INSTANCE_MAX_IN_EVENTS  (64)
-#define PL_INSTANCE_MAX_OUT_EVENTS (72)
+#define PL_INSTANCE_MAX_OUT_EVENTS (256)
 
 typedef struct PL_Instance PL_Instance;
 
@@ -190,6 +191,9 @@ typedef struct {
     float    freezeCapturedF0;  /* waehrend der Aufnahme erfasste Quell-f0 */
     float    freezeWaveMin[PL_FREEZE_WAVE_BINS];
     float    freezeWaveMax[PL_FREEZE_WAVE_BINS];
+    /* WP-87a: Multi-voice / MPE MIDI-Out live telemetry (relaxed atomics). */
+    int midiOutActiveVoices; /* 0..16 currently sounding MIDI-Out voices */
+    int midiOutClippedVoices; /* >0 when MPE 15-channel limit clips upper voices */
 } PL_UiState;
 
 /* WP-34: Kategorien verworfener Events (deterministischer Ueberlauf).

@@ -24,6 +24,7 @@
 #include "pl_beatbox_sep.h"
 #include "pl_buildinfo.h"
 #include "pl_chord_detect.h"
+#include "pl_mpe_out.h"
 #include "pl_midi_types.h"
 #include "pl_harmony.h"
 #include "pl_multires.h"
@@ -381,17 +382,51 @@ void PitchLabDpfUI::drawDeckMidi(ImVec2 pos, ImVec2 size)
     }
     endCard();
 
-    if (beginCard("##miB", p2, ImVec2(w2, size.y), "MIDI-Out (Audio -> MIDI)",
-                  t.emerald, nullptr, t.emerald))
+    const int midiOutMode = static_cast<int>(values[PL_PARAM_MIDI_OUT_MODE] + 0.5f);
+    const char* midiBadge = "Ch 1 Mono";
+    ImU32 midiBadgeColor = t.emerald;
+    if (midiOutMode == PL_MIDI_OUT_MODE_VOICES_MIDI) {
+        midiBadge = "Ch 1 Poly (16v)";
+    }
+    else if (midiOutMode == PL_MIDI_OUT_MODE_VOICES_MPE) {
+        if (haveUi_ && ui_.midiOutClippedVoices > 0) {
+            midiBadge = "MPE 15/16!";
+            midiBadgeColor = t.amber;
+        }
+        else {
+            midiBadge = "MPE Ch 2-16";
+        }
+    }
+
+    if (beginCard("##miB", p2, ImVec2(w2, size.y), "MIDI-Out (Audio -> MIDI)", midiBadgeColor,
+                  midiBadge, midiBadgeColor))
     {
         const float cw = cardContentWidth();
+        rowPitchOverride_ = (size.y < 230.0f) ? 20.0f : 0.0f;
         drawParamControl(PL_PARAM_MIDI_OUT_ENABLED, t.emerald, cw);
-        drawLabeledSlider("MIDI Out Bend", PL_PARAM_BEND_RANGE, t.emerald,
-                          cw, "%.0f st");
+        drawParamControl(PL_PARAM_MIDI_OUT_MODE, t.emerald, cw);
+        if (midiOutMode == PL_MIDI_OUT_MODE_VOICES_MPE)
+            drawLabeledSlider("MPE Out Bend", PL_PARAM_MPE_OUT_BEND_RANGE, t.emerald, cw,
+                              "%.0f st");
+        else
+            drawLabeledSlider("MIDI Out Bend", PL_PARAM_BEND_RANGE, t.emerald, cw, "%.0f st");
         drawLabeledSlider("Velocity Floor", PL_PARAM_VELOCITY_FLOOR,
                           t.emerald, cw, "%.1f dBFS");
         drawLabeledSlider("Velocity Ceiling", PL_PARAM_VELOCITY_CEILING,
                           t.emerald, cw, "%.1f dBFS");
+        rowPitchOverride_ = 0.0f;
+        if (values[PL_PARAM_MIDI_OUT_ENABLED] > 0.5f && midiOutMode == PL_MIDI_OUT_MODE_VOICES_MPE)
+        {
+            if (haveUi_ && ui_.midiOutClippedVoices > 0) {
+                ImGui::TextColored(toVec4(t.amber),
+                                   "MPE limit: 15 voices (Ch 2-16) — upper voice clipped");
+            }
+            else if (static_cast<int>(values[PL_PARAM_MAX_VOICES] + 0.5f) > 15) {
+                ImGui::TextColored(
+                    toVec4(t.textMuted),
+                    "MPE Lower Zone supports 15 voices (Ch 2-16); voice 16 clips when active");
+            }
+        }
     }
     endCard();
     return;

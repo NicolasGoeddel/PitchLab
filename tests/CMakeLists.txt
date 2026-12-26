@@ -1394,6 +1394,17 @@ pl_add_rt_guard(pl_carbon3_test)
 add_test(NAME carbon3 COMMAND pl_carbon3_test)
 
 # ---------------------------------------------------------------------------
+# WP-87a: Multi-Voice MIDI-Out & MPE-Out (MO1..MO7). Pure C11, RT-Guard,
+# Label "core" (via the label assignment below).
+# ---------------------------------------------------------------------------
+add_executable(pl_mpe_out_test mpe_out_test.c)
+target_link_libraries(pl_mpe_out_test
+    PRIVATE pl_core pl_midi pl_dsp pl_analysis ${PL_MATH_LIB})
+target_compile_options(pl_mpe_out_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_mpe_out_test)
+add_test(NAME mpe_out COMMAND pl_mpe_out_test)
+
+# ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #
 #   core : Standardlabel fuer JEDEN registrierten Test ausser dem langsamen

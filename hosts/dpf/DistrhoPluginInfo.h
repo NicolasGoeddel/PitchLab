@@ -26,6 +26,9 @@
 #define DISTRHO_PLUGIN_NUM_OUTPUTS        2
 #define DISTRHO_PLUGIN_WANT_MIDI_INPUT    1
 #define DISTRHO_PLUGIN_WANT_MIDI_OUTPUT   1
+/* WP-87a: advertise both plain MIDI and MPE note dialects to hosts (CLAP
+ * preferred dialect = MIDI_MPE; AU kAudioUnitProperty_SupportsMPE = 1). */
+#define DISTRHO_PLUGIN_WANT_MIDI_AS_MPE 1
 #define DISTRHO_PLUGIN_WANT_LATENCY       1
 #define DISTRHO_PLUGIN_WANT_STATE         1
 #define DISTRHO_PLUGIN_WANT_FULL_STATE    1

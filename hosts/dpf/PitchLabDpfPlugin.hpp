@@ -96,6 +96,7 @@ public:
                    const MidiEvent* midiEvents, uint32_t midiEventCount, MidiEvent* midiOut,
                    uint32_t maxMidiOut, uint32_t* midiOutCount, int64_t nowNs);
     void testResetOfflineDetector();
+    void testBuildMidiOut(const PL_MidiEvent& e, MidiEvent& me);
     void testInitAudioPort(bool input, uint32_t index, AudioPort& port)
     {
         initAudioPort(input, index, port);

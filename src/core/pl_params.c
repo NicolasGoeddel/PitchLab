@@ -117,6 +117,10 @@ static const char* const kFreezePitchFollowChoices[] = {
 static const char* const kSustainModeChoices[] = {
     "Hold Notes", "Freeze"
 };
+/* WP-87a: MIDI-Out operating mode (Choice indices are contract). */
+static const char* const kMidiOutModeChoices[] = {
+    "Pitch Detect", "Voices (MIDI)", "Voices (MPE)"
+};
 /* Paket F.1c: Multi-Res Hochband-FFT-Auswahl (0 = Auto, 1..3 = fest). */
 static const char* const kMultiResShortFftChoices[] =
     { "Auto", "512", "1024", "2048" };
@@ -958,6 +962,25 @@ static const PL_ParamDesc kParams[] = {
       0.0, 8.0, 0.0, 1.0, 1, kHarmonySlotChoices, 9,
       "", "Voice slot 16 of Custom Choir (default Off).", "Harmony",
       PL_PARAM_STRUCTURAL_NO
+    },
+    /* WP-87a: Multi-voice MIDI-Out & MPE-Out. Appended at the end (total 105);
+     * all existing IDs/choice indices remain unchanged. Default 0 keeps the
+     * legacy Pitch Detect path 100 % bit-identical. */
+    [PL_PARAM_MIDI_OUT_MODE] =
+    { "midiOutMode", "MIDI Out Mode", PL_PARAM_CHOICE,
+      0.0, 2.0, 0.0, 1.0, 0, kMidiOutModeChoices, 3,
+      "", "MIDI output mode: Pitch Detect (legacy mono on Ch 1), Voices (MIDI) "
+          "(all 16 active voices on Ch 1, no per-voice bend), or Voices (MPE) "
+          "(MPE Lower Zone on Ch 2-16 for up to 15 voices with per-voice bend "
+          "and CC74 formant; voice 16 clipped with UI warning).", "MIDI",
+      PL_PARAM_STRUCTURAL_NO
+    },
+    [PL_PARAM_MPE_OUT_BEND_RANGE] =
+    { "mpeOutBendRange", "MPE Out Bend", PL_PARAM_INT,
+      1.0, 96.0, 48.0, 1.0, 0, NULL, 0,
+      "st", "Per-voice pitch-bend range in semitones for Voices (MPE) output "
+            "(1..96 st, default 48 st; announced via MPE RPN 0).", "MIDI",
+      PL_PARAM_STRUCTURAL_NO
     }
 };
 
@@ -1070,7 +1093,9 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_HARMONY_SLOT_13]      = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_HARMONY_SLOT_14]      = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_HARMONY_SLOT_15]      = PL_TARGET_POLY_ENGINE,
-    [PL_PARAM_HARMONY_SLOT_16]      = PL_TARGET_POLY_ENGINE
+    [PL_PARAM_HARMONY_SLOT_16]      = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_MIDI_OUT_MODE]        = PL_TARGET_MIDI_OUT,
+    [PL_PARAM_MPE_OUT_BEND_RANGE]   = PL_TARGET_MIDI_OUT
 };
 
 int pl_params_count(void)

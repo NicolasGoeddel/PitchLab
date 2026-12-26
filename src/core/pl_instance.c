@@ -52,7 +52,9 @@ PL_Instance* pl_instance_create(void)
     s->refDetector = pl_pitch_detect_create();
     s->refTrack    = pl_reference_track_create();
     s->midiOut     = pl_midi_out_create();
-    s->midiDelay   = pl_midi_delay_create(2048);
+    s->mpeOut = pl_mpe_out_create();
+    s->midiDelay = pl_midi_delay_create(8192);
+    s->prevMidiOutMode = PL_MIDI_OUT_MODE_PITCH_DETECT;
     s->polySwap    = pl_poly_swap_create();
     s->freeze      = pl_freeze_create();
     atomic_init(&s->freezeUiHold, 0);
@@ -91,6 +93,8 @@ PL_Instance* pl_instance_create(void)
     atomic_init(&s->uiVoiced, 0);
     atomic_init(&s->uiMidiNote, -1);
     atomic_init(&s->uiBend14, 8192);
+    atomic_init(&s->uiMidiOutActiveVoices, 0);
+    atomic_init(&s->uiMidiOutClippedVoices, 0);
     atomic_init(&s->uiLatency, 0);
     atomic_init(&s->uiPlayedNote, -1);
     atomic_init(&s->uiRefF0, 0.0f);
@@ -198,6 +202,7 @@ void pl_instance_destroy(PL_Instance** inst)
     pl_pitch_detect_destroy(&s->refDetector);
     pl_reference_track_destroy(&s->refTrack);
     pl_midi_out_destroy(&s->midiOut);
+    pl_mpe_out_destroy(&s->mpeOut);
     pl_midi_delay_destroy(&s->midiDelay);
     if (s->polySwap != NULL)
         pl_poly_swap_destroy(&s->polySwap);
@@ -381,6 +386,8 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
         pl_midi_out_request_panic(s->midiOut);
         pl_midi_out_reset(s->midiOut);
     }
+    if (s->mpeOut != NULL) pl_mpe_out_reset(s->mpeOut);
+    s->prevMidiOutMode = PL_MIDI_OUT_MODE_PITCH_DETECT;
     if (s->midiDelay != NULL)
         pl_midi_delay_clear(s->midiDelay);
 
@@ -485,6 +492,8 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     PL_FENCE_RELEASE();
     atomic_store_explicit(&s->uiMidiNote, -1, memory_order_relaxed);
     atomic_store_explicit(&s->uiBend14, 8192, memory_order_relaxed);
+    atomic_store_explicit(&s->uiMidiOutActiveVoices, 0, memory_order_relaxed);
+    atomic_store_explicit(&s->uiMidiOutClippedVoices, 0, memory_order_relaxed);
     atomic_store_explicit(&s->uiPlayedNote, -1, memory_order_relaxed);
     atomic_store_explicit(&s->uiEffectiveFactor, 1.0f, memory_order_relaxed);
     atomic_store_explicit(&s->uiActiveVoices, 0, memory_order_relaxed);
@@ -802,6 +811,10 @@ void pl_instance_get_ui(const PL_Instance* s, PL_UiState* out)
         out->refEver         = atomic_load_explicit(&s->uiRefEver, memory_order_relaxed);
         out->midiNote        = atomic_load_explicit(&s->uiMidiNote, memory_order_relaxed);
         out->bend14          = atomic_load_explicit(&s->uiBend14, memory_order_relaxed);
+        out->midiOutActiveVoices =
+            atomic_load_explicit(&s->uiMidiOutActiveVoices, memory_order_relaxed);
+        out->midiOutClippedVoices =
+            atomic_load_explicit(&s->uiMidiOutClippedVoices, memory_order_relaxed);
         out->playedNote      = atomic_load_explicit(&s->uiPlayedNote, memory_order_relaxed);
         out->effectiveFactor = atomic_load_explicit(&s->uiEffectiveFactor, memory_order_relaxed);
         out->activeVoices    = atomic_load_explicit(&s->uiActiveVoices, memory_order_relaxed);

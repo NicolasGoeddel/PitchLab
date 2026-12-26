@@ -104,3 +104,5 @@ harmonySlot13	choice	0	8	0	1	1	POLY_ENGINE	Off, Bass, Baritone, Tenor, Alto, Sop
 harmonySlot14	choice	0	8	0	1	1	POLY_ENGINE	Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th
 harmonySlot15	choice	0	8	0	1	1	POLY_ENGINE	Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th
 harmonySlot16	choice	0	8	0	1	1	POLY_ENGINE	Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th
+midiOutMode	choice	0	2	0	1	0	MIDI_OUT	Pitch Detect, Voices (MIDI), Voices (MPE)
+mpeOutBendRange	int	1	96	48	1	0	MIDI_OUT	-
