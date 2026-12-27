@@ -957,7 +957,7 @@ keine Änderung bestehender Parameter-IDs.
 
 ### M8 — Cleanup und Namenskonventionen
 
-#### WP-80 — Typen, Präfixe, Modul-Split, Doku-Drift (Pre-1.0.0-Cleanup) ⬜
+#### WP-80 — Typen, Präfixe, Modul-Split, Doku-Drift (Post-1.x-Cleanup) ⬜
 `Bezug:` F10, F12, F9 · `Abhängig:` WP-70 · `Risiko:` niedrig · `Live:` mittel
 **Ziel:** Der Kern ist konsistent benannt und frei von historischem Ballast.
 - `pl_types.h` von FFT und Allokator trennen; SAF-Dialekt durch `pl_*` ersetzen.
@@ -1367,14 +1367,11 @@ bit-identisch, Abweichung ~1e-5 RMS, unhörbar — Begründung in
 
 ## 7. Offene Entscheidungen
 
-1. **Routing-Automation:** Schalter nicht automatisierbar lassen und Szenen/Makros mit Crossfade anbieten, oder Routing-Parameter automatisierbar machen?
-2. **Formant-Verfahren:** Cepstrum zuerst und LPC als Option, oder LPC direkt priorisieren?
-3. **DPF-UI:** Generische DPF-UI zuerst oder direkter Port des JUCE-Editors?
-4. **Voice-Allokation:** Lazy-Allokation ab `maxVoices` akzeptieren, wenn ein `maxVoices`-Wechsel kurz aussetzt?
-5. **Blend-Mechanik:** Zwei Engines parallel überblenden oder Parameter-Crossfade innerhalb einer Engine?
-6. **Automatisierbarkeit von Routing und Blend:** Welche Parameter sind automatisierbar, welche bleiben reine Szenen-Parameter?
-7. **Umfang der Input-2-Basiston-Logik:** Nur Referenzierung als Basiston oder zusätzlich Skalen-/Quantisierungsoptionen?
-8. **Latenzausgleich beim Auto-Routing (WP-74):** Die Engines melden unterschiedliche Latenz. Ein fließender Wechsel zwischen ihnen braucht Latenzausgleich oder eine gemeinsame Latenz — das ist eine Grundsatzentscheidung, keine Detailfrage. Die gemeldeten Werte stehen im WP-74-Abschnitt; hier wird keine zweite Latenzquelle geführt.
+*(Stand v1.1.0: Die ursprünglichen Architektur-Fragen zu Formant-Verfahren [Cepstrum + LPC/NN], DPF-UI [modulares Dark-Lab-UI in Dear ImGui + Multi-Frontend-Weiche `WP-121`, JUCE in `WP-107` entfernt], Blend-Mechanik [einheitliche Poly-Engine `WP-46` + `WP-44`] und Auto-Routing [`WP-74` verworfen] sind abgeschlossen. Offen bleiben:)*
+
+1. **Routing-Automation & Szenen-Makros:** Topologie-/Routing-Parameter nicht automatisierbar lassen und stattdessen Szenen/Makros mit Crossfade anbieten, oder ausgewählte Routing-Parameter automatisierbar machen?
+2. **Lazy-Voice-Allokation (F8):** Aktuell werden pro Stimme nur der aktive Motor und ggf. LPC allokiert (Audit Paket E); offene Frage bleibt, ob zusätzlich erst ab `maxVoices` allokiert werden soll (gegen kurzen Aussetzer beim Erhöhen).
+3. **Umfang der Input-2-Basiston-Logik (`WP-84`):** Verhalten bei stummem `Input 2` (letzten Anker halten vs. Fallback auf `Root Note`) und Zusammenspiel von globalem `Pitch Offset` und `Sidechain Offset`.
 
 ## 8. Status
 
@@ -1430,7 +1427,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-74 | Smart Auto-Engine Routing (PSOLA vs. Phase Vocoder) | ❌ verworfen (obsolet seit WSOLA + Cepstrum LPC) | F3, F8 |
 | WP-75 | Neural Formant Mapping (Hybride KI/DSP-Steuerung; Neutraining auf Cepstrum LPC & 44,1/96 kHz offen) | 🚧 (48-kHz-Durchstich aktiv) | F3, F8 |
 | WP-76 | Phase-Vocoder-Transienten-Schärfung (`LowGuard`-Bypass + True-Time Multi-Hop Phase-Reset) | ✅️ | F3, F8 |
-| WP-80 | Cleanup und Namenskonventionen (gebündelt als Pre-1.0.0-Paket) | ⬜ | F10, F12, F9 |
+| WP-80 | Cleanup und Namenskonventionen (Post-1.x-Paket) | ⬜ | F10, F12, F9 |
 | WP-81 | Diatonischer Harmonizer & MIDI-Akkorderkennung (WP-81a–g ✅) | ✅️ | F3, Poly |
 | WP-82 | Voice-Humanizing (Mikro-Timing, Drift, Onset-Scoop) | ✅️ | Poly, Mix |
 | WP-83 | Multi-Out pro Stimme | ⬜ | DPF, Poly |

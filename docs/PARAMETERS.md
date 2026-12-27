@@ -1,6 +1,6 @@
 # PitchLab — Parameter Reference
 
-This document is the canonical reference for PitchLab's **103 host parameters**.
+This document is the canonical reference for PitchLab's **105 host parameters**.
 
 ## Source of Truth & Contract
 

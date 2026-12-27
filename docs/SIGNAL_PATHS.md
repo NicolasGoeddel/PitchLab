@@ -1,28 +1,27 @@
 # PitchLab — Signalpfade und Parameter-Wirkstellen
 
-**Stand nach WP-46 Schritt 6, ergänzt um die Modi `Scale` (WP-81a),
-`MIDI Chord` (WP-81b) und `Fixed Stack` (WP-99); dieses Dokument ist _nicht_
-generiert und muss bei Routing-Änderungen manuell gepflegt werden (Generierung
-ist WP-51).**
+**Stand `v1.1.0` (inkl. `Scale`, `MIDI Chord`, `Fixed Stack`, Audio Freeze
+`WP-114`, Voice Character `WP-110`/`113`, 16-Stimmen Custom Choir `WP-116`,
+einheitliches `Pitch Snap`/`Pull` & 2-Wege-`MIDI Tracking` `WP-118`, Same-Note
+Re-Attach `WP-119`, Sidechain-Aux-Bus `WP-120`, modulare Kern-Aufteilung
+`WP-121`, Multi-Voice MIDI/MPE/CLAP-Out `WP-87a` und Carbon-Audit Pakete 1–3).
+Dieses Dokument ist _nicht_ generiert und wird bei Routing-Änderungen manuell
+gepflegt.**
 
 **Zweck:** Dieses Dokument zeigt auf einen Blick, welches Signal wohin fließt
 und **wo** die einzelnen Einstellungen wirken — getrennt nach Betriebsmodus.
 
-Seit WP-46 Schritt 6 gibt es **genau einen Motor** (die Poly-Engine) und **genau
-einen Mischer** (`PL_Mix` innerhalb der Poly-Engine,
-`out = dry·(1−w) + wet·gate·w`). Der **Wet-Zweig** wird gegated, der
-**Dry-Zweig** ist latenzkompensiert und wird **nie gemutet**. Der frühere
-Mono-Codec-Zweig und der zweite Mischer (`monoMix`) sind aus dem Produktivpfad
-entfernt; das Modul `pitch_shifter_*`/`sparta_pitch_shift_*` bleibt als
-**Offline-/Referenzbaustein** (u. a. für `tests/ab_null_test.c` und
-`tests/offline_render_test.c`) erhalten.
+Es gibt **genau einen Motor-Pfad** (die Poly-Engine mit 5 wählbaren Motoren und
+bis zu 16 Stimmen) und **genau einen Mischer** (`PL_Mix` innerhalb der
+Poly-Engine, `out = dry·(1−w) + wet·gate·w`). Der **Wet-Zweig** wird gegated,
+der **Dry-Zweig** ist latenzkompensiert und wird **nie gemutet**.
 
 Die **Orchestrierung** (Modus-Dispatch, Gate-Ziel, Dry/Wet-Verteilung, Latenz,
 Reconfiguration) ist host-neutral in
-[`src/core/pl_instance.c`](../src/core/pl_instance.c) gebündelt; der
-DPF-Adapter in
+[`src/core/pl_instance.c`](../src/core/pl_instance.c) (samt `pl_instance_*.c`)
+gebündelt; der DPF-Adapter in
 [`hosts/dpf/PitchLabDpfPlugin.cpp`](../hosts/dpf/PitchLabDpfPlugin.cpp)
-übersetzt nur noch Host-Buffer, MIDI und den Parameterblock.
+übersetzt Host-Buffer, MIDI/MPE/CLAP-Events und den Parameterblock.
 
 ---
 
@@ -32,13 +31,13 @@ DPF-Adapter in
 |---|---|
 | durchgezogener Pfeil | Audio- oder Steuersignalfluss |
 | gestrichelter Pfeil | Parameter/Wert wirkt auf eine Stufe |
-| `input_1` | Hauptsignal (Kanal 0) — **einzige audio-seitig verarbeitete Quelle** |
-| `input_2` | Referenzsignal (Kanal 1) — **ausschließlich Steuersignal** |
-| `f0_1` / `f0_2` | erkannte Grundfrequenz von `input_1` / `input_2` |
-| `PL_Mix` | Dry/Wet-Mischung; **Wet-Gate** (10 ms Fade), Dry aus einem mono-Ring um `pl_latency_samples(fft)` verzögert |
+| `input_1` | Hauptsignal (Mono-Main-Bus, Kanal 0) — **einzige audio-seitig verarbeitete Quelle** |
+| `input_2` | Referenzsignal (dedizierter Sidechain-Aux-Bus, LV2-Symbol `input_2`) — **ausschließlich Steuersignal** |
+| `f0_1` / `f0_2` | erkannte Grundfrequenz von `input_1` / `input_2` (`25..4000 Hz`, Per-Hop-Batch) |
+| `PL_Mix` | Dry/Wet-Mischung; **Wet-Gate** (10 ms Fade), Dry aus einem Mono-Ring um die gemeldete Latenz verzögert |
 | Choir Tone | zwei RBJ-Shelves auf dem **Wet-Bus** (`Choir Bass` 150 Hz, `Choir Air` 3,5 kHz, je −12..+12 dB, Default 0 dB = exakter Bypass), vor der Dry/Wet-Mischung; Dry bleibt unberührt, 0 Samples Extra-Latenz |
-| Gate | wirkt **nur auf den Wet-Zweig**: FREE/`Scale`/`MIDI Chord`/`Fixed Stack` offen, `Input 2` = voiced, `MIDI_MONO`/`MIDI_POLY` = Note gehalten (aus dem Stimmen-Pool) |
-| Limiter | Peak-Limiter **−0,3 dBFS** am Ausgang (in `PL_Mix`) |
+| Gate | wirkt **nur auf den Wet-Zweig**: FREE/`Scale`/`MIDI Chord`/`Fixed Stack` offen, `Sidechain` = voiced, `MIDI_MONO`/`MIDI_POLY` = Note gehalten (aus dem Stimmen-Pool) |
+| Limiter | stereo-gekoppelter Peak-Limiter **−0,3 dBFS** mit `5 ms` Peak-Hold am Ausgang (in `PL_Mix`) |
 
 ---
 
@@ -51,30 +50,30 @@ Gate und Faktor je Modus gesetzt werden.
 ```mermaid
 flowchart LR
     subgraph IN["Audio-Eingaenge"]
-        I1["input_1<br/>Hauptsignal"]
-        I2["input_2<br/>Referenzsignal"]
+        I1["input_1<br/>Mono-Main"]
+        I2["input_2<br/>Sidechain-Aux"]
     end
 
     subgraph ANA["Analyse — parallel, 0 Samples Audiolatenz"]
-        D1["Hauptdetektor<br/>YIN CMNDF, 12 kHz<br/>25 bis 1200 Hz, Zweipfad"]
-        D2["Referenzdetektor<br/>YIN CMNDF, 12 kHz<br/>25 bis 1200 Hz, Zweipfad"]
-        RT["Referenz-Tracker<br/>Belegt-Erkennung 100 ms<br/>Faktor f0_2 durch f0_1<br/>Hold und Glaettung"]
+        D1["Hauptdetektor<br/>YIN / YIN Fast / MPM<br/>bis 4000 Hz, Per-Hop-Batch"]
+        D2["Referenzdetektor<br/>YIN / YIN Fast / MPM<br/>bis 4000 Hz, Per-Hop-Batch"]
+        RT["Referenz-Tracker<br/>Belegt-Erkennung, Hold<br/>Glide nur auf log2 f0_2"]
     end
 
     subgraph CTRL["Steuerung"]
-        MI["MIDI-In<br/>Noten, Sustain, Bend"]
+        MI["MIDI-In<br/>Noten, Sustain, Sub-Block-Bend"]
         BEND["PL_Bend<br/>10 ms Glaettung"]
-        POLY["Poly-Engine<br/>bis 8 Stimmen<br/>Noten 0..maxVoices-1"]
+        POLY["Poly-Engine<br/>bis 16 Stimmen + Freeze-Vorstufe"]
     end
 
     subgraph AUD["Audio-Pfad (ein Motor, waehlbar: Vocoder, PSOLA, Pitch-Sync FFT, WSOLA oder Multi-Res FFT)"]
-        MIX["PL_Mix der Poly-Engine<br/>Wet-Gate + Dry-Ring<br/>Dry ungegated<br/>latenzkompensiert"]
-        LIM["Limiter -0.3 dBFS"]
+        MIX["PL_Mix der Poly-Engine<br/>Wet-Gate + Dry-Ring<br/>Dry ungegated, latenzkompensiert"]
+        LIM["Stereo-Limiter -0.3 dBFS<br/>5 ms Peak-Hold"]
     end
 
     subgraph OUT["Ausgaenge"]
         O["Audio Out<br/>Stereo, aus input_1"]
-        MO["MIDI-Out<br/>erkannte input_1 Tonhoehe"]
+        MO["MIDI / MPE / CLAP-Out<br/>Pitch Detect oder bis 16 Stimmen"]
     end
 
     subgraph P["Parameter"]
@@ -124,9 +123,24 @@ flowchart LR
 - `input_2` ist **nie** hörbar. Ist nur `input_2` belegt und `input_1` still,
   ist der **Wet-Anteil still**; der Dry-Zweig führt dann ebenfalls nur das
   (stille) `input_1`-Signal.
-- Der MIDI-Out speist sich **ausschließlich aus der Detection von `input_1`**.
-  Eingehendes MIDI wird konsumiert und **nicht** durchgeschleift; ein
-  eingehendes Pitch-Wheel erreicht den MIDI-Out **nicht**.
+- Der MIDI-/MPE-/CLAP-Ausgang richtet sich nach `midiOutMode` (`WP-87a`):
+  - `Pitch Detect` (Default): monophon ausschließlich aus der Detection von
+    `input_1` (eingehendes MIDI/Pitch-Wheel wird nicht durchgeschleift).
+  - `Voices (MIDI)` (16 Stimmen auf Ch 1) und `Voices (MPE)` (15 Stimmen auf
+    Ch 2–16 mit Master Ch 1, in CLAP-Hosts automatisch auf **16 Stimmen** über
+    native `CLAP_NOTE_DIALECT_CLAP`-Note-Expressions erweitert): gibt alle
+    aktiven Ziel-/Harmoniestimmen inkl. Per-Voice Pitch Bend / Tuning und
+    Channel Pressure aus; `PL_MidiDelay` verzögert detektor-kompensiert um
+    `max(0, L_audio − D_det)`.
+- Bei hohen Sampleraten skaliert `pl_poly_engine_effective_fft_size()` die
+  STFT-`fftSize` automatisch (`×1` ≤ 64 kHz, `×2` 64..128 kHz, `×4` > 128 kHz,
+  bis `16384`; `Multi-Res` Auto-Short bis `4096` @ 192 kHz), und
+  `PL_TransientBypass` skaliert seine Delay-Ringe dynamisch (`32k`/`64k`/`128k`
+  @ 48/96/192 kHz) für 0-Sample-Ausrichtung.
+- In strikten Ein-Stimmen-Modi (`Free`, `Sidechain`, `MIDI Mono` ohne Unison)
+  wird der Voice-0-Dekorrelations-Allpass umgangen (`10 ms`-Blende bei
+  Live-Unison-Wechsel), sodass Dry/Wet-Mischungen bis 20 kHz phasenkohärent
+  bleiben.
 - Der Analysepfad erhöht die Audiolatenz **nicht**; gemeldet wird beim
   Vocoder-Motor `pl_latency_samples(fft) = FRAME_SIZE + FFT`
   (`PL_LATENCY_FRAME = 128`). Im PSOLA-Motor ist die gemeldete Latenz
@@ -279,37 +293,37 @@ flowchart LR
 | Parameter | Wirkt in | Wirkstelle | Wirkung |
 |---|---|---|---|
 | `pitchSource` | alle | Pfadwahl | `FREE`, `REFERENCE` (Input 2), `MIDI_MONO`, `MIDI_POLY`, `Scale`, `MIDI Chord`, `Fixed Stack` |
-| `pitchReference` | `MIDI_MONO`, `MIDI_POLY` | Poly-Noten-Faktor | Bezug der Noten-Faktorisierung: `Snap to Note`, `Follow Input`, `Fixed A4`; bei `FREE`/`REFERENCE` deaktiviert |
+| `pitchReference` | `MIDI_MONO`, `MIDI_POLY` | Poly-Noten-Faktor | 2-Wege-`MIDI Tracking` (`WP-118`): `Target Note` (0, inkl. `Pitch Snap`/`Pitch Pull`) oder `Fixed Root` (1); bei `FREE`/`Sidechain` deaktiviert |
 | `pitchSemitones` | alle | Ziel-Faktor | globaler Halbton-Offset; in `FREE` direkter Regler, sonst zusätzlich |
 | `detectorSyncMode` | alle Poly-Modi | Betriebsart des Eingangs-Lookaheads | `Off` (Default, bit-identisch) / `Auto` (Ziel aus Profil + Pitch Min, 0 ms in `Free`/`Fixed Stack`/`Fixed Root`) / `Manual` |
 | `detectorSyncMs` | nur `Manual` | Eingangs-Lookahead vor `inFIFO` | 0..80 ms Ziel-Latenz (Default 54 ms, unbenutzt in `Off`/`Auto`); verzoegert nur das Motoreneingangssignal, Detektor und Dry bleiben unverzoegert |
 | `wetAttackSwellMs` | `Scale`, `MIDI Chord`, `MIDI Mono/Poly` (nicht Fixed Root) | Wet-Bus vor `PL_Mix` | 0..60 ms weicher Swell nach Detektor-/Pluck-Uebergaengen, 0 Samples Extra-Latenz |
-| `fixedReferenceNote` | nur `Fixed A4` | Poly-Noten-Faktor | Bezugsnote der festen Referenz, Default A4 |
-| `a4` | Detection, `Fixed A4` | Detektor / Bezug | Kammerton |
+| `fixedReferenceNote` | nur `Fixed Root` | Poly-Noten-Faktor | Bezugsnote der festen Referenz, Default A4 |
+| `a4` | Detection, `Target Note`/`Fixed Root` | Detektor / Bezug | Kammerton (`400..480 Hz`, wirkt auch auf MIDI-Zielnoten) |
 | `confidenceGate`, `pitchThreshold` | Detection | Detektor | Voiced-Gate und CMNDF-Schwelle (steuert u. a. `voiced` für das Gate in `Input 2`) |
 | `glideMs` | alle | Engine-/Harmony-Smoothing | Glättung bei Wechseln (Zeitkonstante, `0` = sofort); Start/Attack wird gesnappt. In `Scale`/`MIDI Chord` läuft der Glide in `pl_harmony` auf der Zielhöhe und folgt `portamentoMode` (0 ms keine Zusatz-Blende, kein 22-ms-Minimum). In `Fixed Stack` glättet der Nutzer-Glide den Master-Offset aller Stapelstimmen gemeinsam |
-| `portamentoMode` | `MIDI_MONO`, `MIDI_POLY` | Voice-Pool (`startFactor`) | `Off` (Default) snappt neue Noten; `Legato` gleitet aus gehaltenen/≤ 150 ms losgelassenen Noten; `Always` auch nach Pausen (Mono-Takeover eingeschlossen) |
+| `portamentoMode` | `MIDI_MONO`, `MIDI_POLY`, `Scale`, `MIDI Chord` | Voice-Pool / `pl_harmony` | `Off` (Default) snappt neue Noten; `Legato` gleitet aus gehaltenen/≤ 150 ms losgelassenen Noten; `Always` auch nach Pausen (Mono-Takeover eingeschlossen) |
 | `bendRange` | `MIDI_MONO`, `MIDI_POLY` | `PL_Bend` | Halbton-Umfang des Pitch-Wheels |
 | `maxVoices` | `MIDI_POLY`, `Scale`, `MIDI Chord`, `Fixed Stack` | Poly-Engine | **Anzahl klingender Noten 1..16**; in den Harmonizer-Modi die harte Obergrenze der Rollen-Slots, in `Fixed Stack` die Stapel-Obergrenze (Fill-Repeat) |
 | `voiceUnison` | `MIDI_POLY`, `MIDI_MONO`, `Scale`, `MIDI Chord` | Voice-Pool / Harmonizer-Auflösung | `Off (1x)` (Default, bit-identisch), feste `2x/3x/4x` pro Note bzw. Basis-Harmoniestimme oder adaptives `Fill` bis `maxVoices`; 0 ms Extra-Latenz, Clone-First-Stealing. Ohne Wirkung in `Free`, `Sidechain` und `Fixed Stack` (dort gilt `stackFill`) |
 | `voiceMix`, `spread` | `MIDI_POLY`, `Scale`, `MIDI Chord`, `Fixed Stack` | Poly-Engine | Pegelnormierung und Panning nach Tonhöhe; in `Fixed Stack` skaliert `spread` die symmetrischen Stapel-Positionen (0 % = mono) |
 | `dryWet` | alle | `PL_Mix` | 0 = nur Dry, 100 = nur Wet; Dry wird **nie** gemutet |
 | `choirBassDb`, `choirAirDb` | alle | `PL_Mix` (Wet-Bus) | Low-/High-Shelf auf dem Wet-Anteil; Default 0 dB = bit-identischer Bypass, keine Latenz |
-| `midiOutEnabled`, `velocityFloor`, `velocityCeiling` | MIDI-Out | `pl_midi_out` | Note/Bend-Ausgabe und Velocity-Kennlinie |
+| `midiOutEnabled`, `midiOutMode`, `mpeOutBendRange`, `velocityFloor`, `velocityCeiling` | MIDI-/MPE-/CLAP-Out | `pl_midi_out`, `pl_mpe_out`, `DpfClapNoteExprBridge` | `Pitch Detect` (mono) / `Voices (MIDI)` (16v Ch 1) / `Voices (MPE)` (15v MPE bzw. 16v native CLAP Note Expressions), MPE-Bend-Range (`12..48 st`) und Velocity-/Pressure-Kennlinie |
 | `fftSize`, `oversampling` | alle (auch `MIDI_POLY`) | Engine-Re-Init | Latenz und Klangauflösung |
 | `engineMotor` | alle | Poly-Motor | 0 = Phase Vocoder, 1 = PSOLA, 2 = Pitch-Sync FFT, 3 = WSOLA, 4 = Multi-Res FFT |
 | `psyncWindowMs` | nur Motor 2 | Pitch-Sync-FFT-Engine | Obergrenze der Fensterlänge (5–200 ms); legt zugleich die konstante Latenz fest. Klein = knackig/bassschwach, groß = bassfest/länger |
 | `multiResShortFft` | nur Motor 4 | Multi-Res-FFT (`pl_multires`) | Hochband-FFT: `Auto` (`1024` ≤ 50 kHz, `2048` > 50 kHz) oder `512/1024/2048` (immer `< fftSize`); Hintergrund-Rebuild |
 | `multiResSplitHz` | nur Motor 4 | Multi-Res-FFT (`pl_multires`) | Übergangsfrequenz zwischen Tief- und Hochband (`400..4000 Hz`, Default `1400 Hz`), live im Audio-Thread ohne Rebuild |
 | `formantMode` | Poly-Motoren | Formant-Stufe | `Aus` / `Bewahren` / `Entfernen`; im Vocoder Spektralhüllkurve, bei PSOLA, Pitch-Sync FFT, WSOLA **und** Multi-Res FFT die LPC-Kette (Whitening vor, Forward nach der Verschiebung) |
-| `formantModel` | Poly-Motoren | `pl_lpc`/`pl_formant_nn` | `Nativ` (klassische LPC-Kette) oder ein NN-Modell aus `models/formant/`; wirkt bei `formantMode = Bewahren`, Wechsel nur per const-Zeiger |
+| `formantModel`, `formantLookahead` | Poly-Motoren | `pl_lpc`/`pl_formant_nn` | `Cepstrum LPC` (Default), `Classic LPC` oder einkompiliertes NN-Modell (mit automatischem Cepstrum-LPC-Fallback bei `> 54 kHz`); optionaler `+6,7 ms` Lookahead nur bei den 4 LPC-Motoren |
 | `beatboxBypass` | alle (Poly-Motoren) | `pl_beatbox_sep` (Vor-Stufe + Post-Mix) | `Aus` (Default, 0 ms Extra-Latenz, bit-identisch) / `Nativ` (DSP) / NN-Modell (teilt Mono-Eingang in `harm -> Motor+LPC` und `perc -> +0 dB` Post-Mix, `+1024` Samples @ ≤ 50 kHz via Poly-Swap nur bei Aus ↔ An) |
 | `formantMix` | PSOLA, PSYNC, WSOLA, Multi-Res FFT | Pol-Dämpfung (`pl_lpc`) | Prägestärke 0..1 als Dämpfung der Polradien (kein Dry/Wet-Mix); dämpft den Formant-Rauschbauch |
 | `formantShiftRatio` | PSOLA, PSYNC, WSOLA, Multi-Res FFT | LPC-Synthese (`pl_lpc`) | 1.0 = Hülle bleibt stehen, 0.0 = wandert mit der Tonhöhe |
 | `voiceCharacter` | Phase Vocoder, PSOLA, PSYNC, WSOLA, Multi-Res FFT (Formant Preserve & Flatten) | Humanize-Deck `VOCAL CHARACTER` (`pl_humanize` → geglättete Pro-Stimme-Koordinaten) → Phase Vocoder: `sparta_pitchShift` (Spektral-Glottis-Tilt + Pre-Formant-Luftband `2–6,5 kHz`) + `pl_voice_char_process_post_audio` (Post-OLA-Grit/Fry); LPC-Motoren: `pl_voice_char` (Residuum vor LPC-Synthese) | 0..100 %, Default 0 % = bit-identischer Bypass; Wirkung = `Humanize Amount × Voice Character`; pro Stimme deterministisch zufälliger Tilt/Hauch/Grit (auch in Unison & Fixed Stack hörbar) plus Register-Bias (Bass: festerer Tilt, Grit < 2,5 kHz, Fry; Sopran: weicherer Tilt, stimmhafter Hauch im 2–6,5-kHz-Luftband); 35-ms-Glättung, 0 ms Extra-Latenz; Formant = Off schaltet komplett ab |
 | `harmonyKey`, `harmonyScale` | `Scale` | `pl_harmony` | Grundton und Skala (12 Skalen); das 12-Bit-Gitter rastet die erkannte Stimme und alle Rollen ein |
 | `harmonyVoicing` | `Scale`, `MIDI Chord` | `pl_harmony` | 10 feste Voicings; jeder Slot hat eine feste Rolle (Bass, -3rd, +3rd, +5th, ...). Im Akkordmodus springt jeder Schritt zum nächsten echten Akkordton |
-| `harmonyTrack` | `Scale`, `MIDI Chord` | `pl_harmony` | `Follow Vibrato` (Faktor relativ zur gerasteten Note) oder `Snap to Note` (relativ zur exakten Eingangshöhe) |
+| `harmonyTrack` (`Pitch Snap` / `Pitch Pull`) | `Scale`, `MIDI Chord`, `MIDI_MONO`, `MIDI_POLY` (`Target Note`) | `pl_harmony` / `pl_poly_engine` | Einheitliches `Pitch Snap (0..100 %)` & `Pitch Pull (0..4 s)` (`WP-118`) inkl. `±0,65 st / 28 ms`-Hysterese bei `< 100 %` (`100 %` = voll auf Zielnote gerastet) |
 | `harmonyChordHold` | `MIDI Chord` | `pl_chord_detect` | `On` hält den erkannten Akkord nach dem Loslassen bis zum nächsten Akkord; `Off` gibt die Harmonien beim Loslassen klickfrei frei |
 | `freezeActive`, `freezeMode`, `freezePitchFollow`, `freezeXfadePct`, `freezeAutoLevel` | alle | `PL_Freeze` (Vor-Stufe) + `PL_Instance` Pitch-Follow | Hold-to-Sample (≥ 180 ms, 8-s-Auto-Commit), drei Loop-Modi (Smooth Pad / Phase Loop / Ping-Pong), energiererhaltendes Crossfade in % der Loop-Länge, Auto-Level −18 dBFS, 0 ms Extra-Latenz; `Off` = bit-identischer Bypass; Dry bleibt live; `Live Input` kompensiert die Motorfaktoren gegen die erfasste Quell-f0 |
 | `sustainMode`, `freezeMidiCc` | alle | `PL_Instance` Trigger-Routing | CC64-Rolle `Hold Notes` / `Freeze` (gleiche Hold-to-Sample-Logik) und optionaler eigener Freeze-CC; im Freeze-Modus wird CC64 konsumiert und hält keine MIDI-Noten |
@@ -374,9 +388,9 @@ flowchart LR
     I1 --> PE["Poly-Engine mono<br/>1 wirksame Stimme<br/>harte Obergrenze"]
     D --> PE
     MI["MIDI-In<br/>Note, Sustain, AllNotesOff"] --> PE
-    PB["Pitch-Wheel"] --> B["PL_Bend<br/>bendRange, blockweise"]
+    PB["Pitch-Wheel"] --> B["PL_Bend<br/>bendRange, Sub-Block <= 128"]
     B --> PE
-    PR["pitchReference<br/>Snap, Follow Input, Fixed A4"] -.-> PE
+    PR["pitchReference<br/>Target Note / Fixed Root"] -.-> PE
     PST["pitchSemitones"] -.-> PE
     FS["fftSize / oversampling"] -.-> PE
     PE --> M{"PL_Mix<br/>Gate = Note gehalten?"}
@@ -385,31 +399,32 @@ flowchart LR
     D --> MO["MIDI-Out<br/>nur input_1, ohne Bend"]
 ```
 
-> **Hinweis:** Seit WP-46 Schritt 6 läuft **kein Modus mehr** auf dem
-> Mono-Codec. Das Modul `pitch_shifter_*`/`sparta_pitch_shift_*` bleibt als
-> Offline-/Referenzbaustein erhalten (u. a. `ab_null`, `offline_render`,
-> `engine` E2, `mono_chain` T0); die Instanz legt es weder an noch ruft es es
-> auf. Alle Modus-Tests laufen über die Poly-Engine (`unified_mode`,
-> `mono_chain` T2).
+> **Hinweis:** Im Produktivpfad laufen **alle Modi** ausschließlich über die
+> Poly-Engine (`PL_PolyEngine` / `PL_PolySwap`). Der frühere Mono-Codec wurde
+> vollständig entfernt; `sparta_pitch_shift` dient als Phase-Vocoder-Motor
+> innerhalb der Poly-Engine sowie für den Referenztest `ab_null`.
 
 ---
 
 ## 5. Modus `MIDI_POLY`
 
 Alle gehaltenen Noten harmonisieren dasselbe Signal aus `input_1`. Es gibt
-**keine Carrier-Stimme** mehr; nur gespielte Noten klingen. Das Wet-Gate ist
-offen, solange mindestens eine Note klingt/gehalten wird. Die Poly-Engine folgt
-der User-`fftSize`/`oversampling`.
+**keine Carrier-Stimme** mehr; nur gespielte Noten klingen (bis zu **16 Stimmen**
+inkl. Unison-Doubling/`Fill`). Das Wet-Gate ist offen, solange mindestens eine
+Note klingt/gehalten wird. Direkt wiederholte Noten derselben Tonhöhe
+(`NoteOff → NoteOn` innerhalb von `15 ms`, `WP-119`) übernehmen denselben
+Stimmen-Slot nahtlos ohne DSP-Reset, Priming oder Humanizer-Retrigger; beim
+Voice-Stealing werden ausklingende Stimmen strikt vor gehaltenen verdrängt.
 
 ```mermaid
 flowchart LR
     I1["input_1"] --> D["Hauptdetektor<br/>f0_1"]
-    I1 --> PE["Poly-Engine<br/>bis 8 Stimmen<br/>Noten 0..maxVoices-1"]
+    I1 --> PE["Poly-Engine<br/>bis 16 Stimmen<br/>Noten 0..maxVoices-1"]
     D --> PE
     MI["MIDI-In<br/>Noten, Sustain"] --> PE
-    PB["Pitch-Wheel"] --> B["PL_Bend"]
+    PB["Pitch-Wheel"] --> B["PL_Bend<br/>Sub-Block <= 128"]
     B --> PE
-    PR["pitchReference<br/>Snap, Follow Input, Fixed A4"] -.-> PE
+    PR["pitchReference<br/>Target Note / Fixed Root"] -.-> PE
     PST["pitchSemitones"] -.-> PE
     VM["voiceMix"] -.-> PE
     SP["spread"] -.-> PE
@@ -426,11 +441,14 @@ flowchart LR
 
 ---
 
-## 6. Modus `REFERENCE` — UI „Input 2“
+## 6. Modus `REFERENCE` — UI „Sidechain“
 
-Ziel: Bass auf `input_2`, Mikrofon auf `input_1`. Die Stimme folgt der
-Basslinie. Das **Wet-Gate** folgt dem `voiced`-Status der Referenz; der
-**Dry-Zweig bleibt ungegated** und hörbar (sofern `dryWet < 100`).
+Ziel: Bass oder Melodie-Instrument auf `input_2` (dedizierter Sidechain-Aux-Bus
+in CLAP/VST3/LV2/AU, `WP-120`), Mikrofon auf `input_1`. Die Stimme folgt der
+Referenzlinie. Das **Wet-Gate** folgt dem `voiced`-Status der Referenz; der
+**Dry-Zweig bleibt ungegated** und hörbar (sofern `dryWet < 100`). `Glide`
+glättet gezielt nur `log2(f0_2)` (bei `0 ms` ohne Restglättung), während
+`1/f0_1` unverzögert nachführt (Carbon Paket 2).
 
 **Ziel-Faktor:**
 
@@ -451,13 +469,13 @@ Beispiel: Stimme E3 (164,8 Hz), Bass E1 (41,2 Hz), Offset +2 Oktaven →
 - Nie eine gültige Referenz → Faktor `1.0` (bzw. nur `pitchSemitones`).
 - Referenz vorhanden und geht verloren → **letzten gültigen Faktor halten**.
 - Erster gültiger Referenzwert bzw. Moduswechsel → **Start-Snap** ohne
-  Glättung, danach normale Glättung.
+  Glättung, danach normale Glättung auf `f0_2`.
 - `pitchReference` ist in diesem Modus **wirkungslos** und wird deaktiviert.
 
 ```mermaid
 flowchart LR
-    I2["input_2<br/>Bass-Referenz"] --> D2["Referenzdetektor<br/>25 bis 1200 Hz<br/>Zweipfad"]
-    D2 --> RT["Referenz-Tracker<br/>Belegt, Hold, Glaettung, Start-Snap"]
+    I2["input_2<br/>Sidechain-Aux"] --> D2["Referenzdetektor<br/>YIN / YIN Fast / MPM<br/>bis 4000 Hz"]
+    D2 --> RT["Referenz-Tracker<br/>Belegt, Hold, Glide auf log2 f0_2"]
     I1["input_1<br/>Stimme"] --> D1["Hauptdetektor<br/>f0_1"]
     D1 --> RT
     I1 --> E["Poly-Engine mono<br/>1 gehaltene Stimme<br/>Faktor-Override"]
@@ -484,20 +502,14 @@ flowchart LR
 | erkannte Tonhöhe / MIDI-Out | bleibt unbeeinflusst (nur `input_1`-Detection) |
 | `FREE` | wirkungslos |
 
-> **Prüfung (implementiert, kein Bug):** Der frühere offene Punkt ist
-> **widerlegt**. Die vollständige Kette `FactorResolver → PL_Bend →
-> Halbton-Offset → Engine` wurde in
-> [`tests/bend_repro_test.c`](../tests/bend_repro_test.c) nachgebaut:
-> `MIDI_MONO` (Note 69, Bend 12 st) verschiebt 220 Hz → **439,9 Hz**
-> (−0,2 cents), `MIDI_POLY` (Offset +12 st, Note) 220 Hz → **440,0 Hz**
-> (−0,1 cents). Zusätzlich bestätigen `regression` R4/R5 die Skalierung,
-> Glättung und Klickfreiheit. Das beobachtete „keine Wirkung“ erklärt sich
-> durch `FREE` (dort ist Bend absichtlich wirkungslos) bzw. fehlende
-> gehaltene Note (Gate schließt den Wet-Zweig in den MIDI-Modi).
+> **Verhalten bei großen Host-Buffern:** `PL_MIDIIN_PITCH_BEND` wird im
+> Sub-Block-Stepping (`<= 128` Samples) verarbeitet (Carbon Paket 3), sodass
+> Pitch-Bend-Verläufe auch bei `512–2048` Samples glatt und blockgrößen-unabhängig
+> bleiben. In `FREE` ist das Pitch-Wheel absichtlich wirkungslos.
 
 ---
 
-## 7a. Formant-Stufe (WP-60, experimentell)
+## 7a. Formant-Stufe (Cepstrum / Classic LPC / Cepstrum LPC / NN)
 
 Die Formant-Stufe sitzt im Frequenzbereich **zwischen Analyse und Band-Abbildung**
 in `sparta_pitchShift_apply`:
@@ -561,27 +573,28 @@ Eingang -> Hann-Fenster -> FFT(N)
 - **Durchreichung:** Instanz → Poly-Swap → Poly-Engine → Voice-Pool → Engine je
   Stimme, gleiches Muster wie der Phase-Lock-Schalter. Der Wunsch ist atomar;
   angewendet wird er im `service()`-Pfad (ein Ort, kein Lock im Audio-Pfad).
-- **Oberflaeche:** echte Deskriptor-Parameter `formantMode`
-  (`Aus / Bewahren / Entfernen`, Default `Aus`) und `formantModel`
-  (`Nativ` / einkompilierte Modelle), per `ComboBoxAttachment` an den Editor
-  gebunden und damit Teil von Presets und Plugin-State. Die 20-ms-Umschaltblende
-  bleibt erhalten; ein Modellwechsel tauscht nur den const-Gewichtszeiger.
+- **Oberfläche:** echte Deskriptor-Parameter `formantMode`
+  (`Off / Preserve / Flatten`, Default `Preserve`) und `formantModel`
+  (`Cepstrum LPC` Default / `Classic LPC` / einkompilierte NN-Modelle), über
+  den DPF-Adapter an UI, Presets und Plugin-State gebunden. Die
+  20-ms-Umschaltblende bleibt erhalten; ein Modellwechsel tauscht nur den
+  const-Gewichtszeiger (bei `> 54 kHz` greift im NN-Pfad automatisch der
+  Cepstrum-LPC-Fallback).
 
-## 8. Modus `Scale` (WP-81a, diatonischer Harmonizer)
+## 8. Modus `Scale` (diatonischer Harmonizer, WP-81a / WP-117 / WP-118)
 
 `Scale` ist audio-getrieben wie `FREE`: `input_1` läuft durch dieselbe
 Poly-Engine und denselben `PL_Mix`; das Wet-Gate ist offen. Es gibt **keine
 Notenquelle** — die Rollen folgen der **erkannten** Eingangstonhöhe.
 
-- **Rastung:** Die erkannte F0 wird in Fraktonal-MIDI umgerechnet
-  (`69 + 12·log2(f0/a4)`) und mit **30 Cent Hysterese** (±0,65 Halbton)
-  quantisiert; erst danach rastet sie auf das 12-Bit-Skalen-Gitter.
+- **Rastung (`WP-117`):** Direkte Skalen-Voronoi-Zonen mit gap-proportionaler
+  Schmitt-Trigger-Hysterese (`65 %` klassisch, `70 %` Choir-Anker) sowie
+  $df_0/dt$-Steigungs-Sperre (`55 ms` Kappe) gegen Attack-Overshoots.
 - **Feste Rollen-Slots:** Das Voicing legt je Slot Zielnote und Rolle fest
-  (`Bass`, `-3rd`, `+3rd`, `+5th`, ...). Die Slots werden nicht umgehängt.
-- **Follow Vibrato** rechnet den Faktor relativ zur gerasteten Note
-  (`target − locked`), damit Vibrato, Scoops und Phrasierung erhalten bleiben.
-  **Quantized** rechnet relativ zur exakten Eingangshöhe und rastet jede Stimme
-  auf gleichtemperierte Noten.
+  (`Bass`, `-3rd`, `+3rd`, `+5th`, ..., bis zu **16 Stimmen** inkl. 16-Slot-`Custom Choir`).
+- **`Pitch Snap` & `Pitch Pull` (`WP-118`):** Stufenlose Mischung von `0 %`
+  (folgt Vibrato/Phrasierung relativ zur gerasteten Stufe mit `≥ 25 ms`
+  Intervall-Portamento) bis `100 %` (voll auf Zielnoten gerastet).
 - **Konsonant/Pause:** Bleibt der Eingang kurz unvoiced, wird die letzte
   Rastung gehalten; die Harmonien springen nicht.
 - **Anzeige:** `harmonyMask` (12-Bit), `harmonyRoot` und `harmonyRole[]` werden
@@ -770,6 +783,42 @@ flowchart LR
     LPC -. Koeffizienten .-> VOICE
     IN --> DLY["Lookahead-Ring<br/>nur bei formantLookahead = On"]
     DLY --> VOICE
+```
+
+---
+
+## 8e. Multi-Voice MIDI-, MPE- & CLAP-Note-Expression-Ausgang (WP-87a)
+
+Der Ausgangspfad (`pl_midi_out`, `pl_mpe_out`, `pl_midi_delay` und im CLAP-Build
+zusätzlich `hosts/dpf/DpfClapNoteExprBridge.cpp`) erlaubt sowohl klassisches
+Audio-to-MIDI als auch die polyphone Ansteuerung externer Synths mit allen
+aktiven Harmoniestimmen:
+
+- **`Pitch Detect` (Default):** Monophone Ausgabe der erkannten
+  `input_1`-Tonhöhe inkl. 14-Bit Pitch Bend (bit-identisch zum Bestand).
+- **`Voices (MIDI)`:** Polyphone Ausgabe aller bis zu **16 Stimmen** als
+  quantisierte MIDI-Noten auf Kanal 1 (`15 ms` Initial-Confirm).
+- **`Voices (MPE)` & native CLAP Note Expressions:** Einheitliches
+  Option-A-Legato über alle Modi (`0 ms` Initial-Confirm, Retrigger nur bei
+  `150 ms` Stille-Hangover, echtem `onset` oder Bend-Range-Schiene),
+  kontinuierliche Per-Voice Channel Pressure (`3 ms` Attack / `30 ms` Release
+  Block-RMS) und detektor-kompensiertes `PL_MidiDelay`
+  (`max(0, L_audio − D_det)`). Über VST3/LV2/AU/Standalone laufen bis zu
+  **15 Stimmen** als MPE Lower Zone (Ch 2–16, Ch 1 Master); in CLAP-Hosts mit
+  nativer Expression-Unterstützung (z. B. Bitwig) schaltet die Brücke
+  automatisch auf **alle 16 Stimmen** ohne Clipping um (`CLAP_EVENT_NOTE_ON` /
+  `TUNING` / `PRESSURE` / `BRIGHTNESS` / `NOTE_OFF`).
+
+```mermaid
+flowchart LR
+    DET["Detektor (Per-Hop)<br/>+ Block-RMS 3/30 ms"] --> SEL{"midiOutMode"}
+    ENG["Poly-Engine<br/>aktive Stimmen 1..16"] --> SEL
+    SEL -->|"Pitch Detect"| MO["pl_midi_out (Mono)"]
+    SEL -->|"Voices (MIDI / MPE)"| MPE["pl_mpe_out<br/>Option-A-Legato + Pressure"]
+    MO --> DLY["PL_MidiDelay<br/>max(0, L_audio - D_det)"]
+    MPE --> DLY
+    DLY -->|"VST3 / LV2 / AU / Standalone"| MOUT["MIDI / MPE Out<br/>16v Ch1 / 15v MPE"]
+    DLY -->|"CLAP Bridge (zero DPF edits)"| COUT["CLAP Note Expressions<br/>16v Tuning / Pressure / Brightness"]
 ```
 
 ---

@@ -1,7 +1,7 @@
 # PitchLab — Status & Meilenstein-Historie
 
-**Datum:** 2026-12-26
-**Aktuelle Version:** **1.0.2** (Single Source of Truth: [`VERSION`](VERSION))
+**Datum:** 2026-12-27
+**Aktuelle Version:** **1.1.0** (Single Source of Truth: [`VERSION`](VERSION))
 **Toolchain:** CMake >= 3.22, GCC/G++ 16.2.1 (C11/C++17), DPF + Dear ImGui (Submodule)
 **Build-Typ:** Release
 **Referenz-Dokumente:** [`docs/PARAMETERS.md`](docs/PARAMETERS.md), [`docs/SIGNAL_PATHS.md`](docs/SIGNAL_PATHS.md), [`ROADMAP.md`](ROADMAP.md), [`AGENTS.md`](AGENTS.md)

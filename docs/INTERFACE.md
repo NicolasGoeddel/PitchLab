@@ -10,12 +10,13 @@ For detailed explanations of every knob, dropdown, and automatable parameter, se
 
 Always visible across the top edge of the window:
 
-- **Brand & Build Tag:** Shows the `PL` mark, plugin name, and the active version/commit tag (`v1.0.0 · <hash>`). On narrow windows the subtitle and build tag automatically hide so controls never overlap.
+- **Brand & Build Tag:** Shows the `PL` mark, plugin name, and the active version/commit tag (`v1.1.0 · <hash>`). On narrow windows the subtitle and build tag automatically hide so controls never overlap.
 - **Preset Bar:** Step backward/forward (`<` / `>`) through saved presets, click the preset name to open the preset browser, click the save icon to overwrite the active preset (an amber dot flags unsaved edits), or click **`+`** to save current settings as a new preset.
 - **SR (Sample Rate):** Current host sample rate in kHz.
 - **LATENCY:** Total reported plugin latency in milliseconds, plus a live breakdown when Beatbox Bypass is active (`engine+beatbox` ms, or raw samples when Beatbox Bypass is off).
 - **DSP:** Audio-thread CPU load relative to the host buffer budget—color-coded green (`< 50%`), amber (`50–80%`), and red (`> 80%`).
 - **OUT:** Independent stereo (`L`/`R`) peak meters in dBFS with a `CLIP` warning above `-0.2 dBFS`.
+- **Offline Bounce Overlay:** During faster-than-realtime DAW exports, PitchLab automatically pauses heavy 60 Hz UI analyzers and displays an `OFFLINE BOUNCE` overlay while audio processing stays bit-identical.
 
 ## Interactive Signal Chain
 
