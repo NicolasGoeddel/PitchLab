@@ -157,7 +157,8 @@ int pl_level_render(const PL_ParamBlock* block, const PL_LevelRenderSpec* spec,
     float* outp[PL_INSTANCE_MAX_CHANNELS];
     const float* inPtr[PL_INSTANCE_MAX_CHANNELS];
     float* outPtr[PL_INSTANCE_MAX_CHANNELS];
-    PL_MidiInEvent ev[2];
+    PL_MidiInEvent ev[2] = {0};
+
     int evAbs[2];
     int nEv = 0;
     int nCh, n, bs, pos, i, j;
@@ -241,7 +242,8 @@ int pl_level_render(const PL_ParamBlock* block, const PL_LevelRenderSpec* spec,
 
     for (pos = 0; pos < n; pos += bs) {
         const int len = (n - pos < bs) ? (n - pos) : bs;
-        PL_MidiInEvent bev[2];
+        PL_MidiInEvent bev[2] = {0};
+
         PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
         int nbev = 0, no = 0, k;
 

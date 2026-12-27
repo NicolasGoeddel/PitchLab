@@ -77,7 +77,8 @@ static void inst_set(PL_Instance* s, PL_ParamBlock* b, PL_ParamId id,
 
 static PL_MidiInEvent mk_midi(int type, int note, int vel, int value)
 {
-    PL_MidiInEvent e;
+    PL_MidiInEvent e = {0};
+
     memset(&e, 0, sizeof(e));
     e.sampleOffset = 0;
     e.channel = 1;
@@ -172,7 +173,8 @@ static void msw1_mode_matrix(void)
         inst_set(s, &b, PL_PARAM_PITCH_SOURCE, (float)modes[mi]);
         pl_instance_service(s);
         for (blk = 0; blk < 36; ++blk) {
-            PL_MidiInEvent ev[4];
+            PL_MidiInEvent ev[4] = {0};
+
             int nev = 0;
             gen_sine(in, MSW_BLK, 220.0, 0.25f, &phase);
             if (blk == 2) ev[nev++] = mk_midi(PL_MIDIIN_NOTE_ON, 60, 100, 0);
@@ -212,7 +214,8 @@ static void msw1_state_switch_checks(void)
     PL_ParamBlock b;
     PL_Instance* s;
     float in[MSW_BLK], out[MSW_BLK];
-    PL_MidiInEvent ev[2];
+    PL_MidiInEvent ev[2] = {0};
+
     PL_UiState ui;
     double phase = 0.0;
     int blk;
@@ -608,7 +611,8 @@ static void msw4_chord_hold_off(void)
     PL_ParamBlock b;
     PL_Instance* s;
     float in[MSW_BLK], out[MSW_BLK];
-    PL_MidiInEvent ev[4];
+    PL_MidiInEvent ev[4] = {0};
+
     PL_UiState ui;
     double phase = 0.0;
     int blk, ok = 1, nev;

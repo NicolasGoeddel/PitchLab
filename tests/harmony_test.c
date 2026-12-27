@@ -1355,7 +1355,8 @@ static int h21_inst_case(int src, float glide, int portamento,
     enum { BLK = 256 };
     PL_Instance* s;
     PL_ParamBlock b;
-    PL_MidiInEvent ev[3];
+    PL_MidiInEvent ev[3] = {0};
+
     PL_UiState ui;
     float in[BLK], o0[BLK], o1[BLK];
     const float* ip[2];
@@ -2030,7 +2031,8 @@ static void test_h27_rt_guard(void)
     float in[BLK], o0[BLK], o1[BLK];
     const float* ip[2];
     float* op[2];
-    PL_MidiInEvent ev[8];
+    PL_MidiInEvent ev[8] = {0};
+
     double phase = 0.0;
     int src, i, block, viol;
 
@@ -2085,7 +2087,8 @@ static void test_h27_rt_guard(void)
                 pl_instance_process(s, ip, op, 2, 2, BLK, &ev[block], 1,
                                     NULL, 0, NULL);
             else if (src == 5 && block == 60) {
-                PL_MidiInEvent off[3];
+                PL_MidiInEvent off[3] = {0};
+
                 memset(off, 0, sizeof(off));
                 for (i = 0; i < 3; ++i) {
                     off[i].type = PL_MIDIIN_NOTE_OFF;
@@ -2154,7 +2157,8 @@ static void test_h28_chord_hold_off_reentry(void)
         PL_Instance* s;
         PL_ParamBlock b;
         PL_UiState ui;
-        PL_MidiInEvent onC[3], offC[3], onF[3];
+        PL_MidiInEvent onC[3] = {0}, offC[3] = {0}, onF[3] = {0};
+
         static float in[BLK], inR[BLK], o0[BLK], o1[BLK];
         const float* ip[2];
         float* op[2];

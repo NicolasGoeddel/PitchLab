@@ -240,8 +240,18 @@ typedef enum {
      * 100 % bit-identical. */
     PL_PARAM_MIDI_OUT_MODE,
     PL_PARAM_MPE_OUT_BEND_RANGE,
+    /* WP-87b: Incoming MPE / CLAP Note Expression mode (Auto, MPE 48/24/12 st).
+     * Appended at the end (total 106); rows 1..105 remain byte-identical.
+     * Default 0 (Auto) keeps all legacy MIDI paths bit-identical. */
+    PL_PARAM_MPE_IN_MODE,
     PL_PARAM_COUNT
 } PL_ParamId;
+
+/* WP-87b: Incoming MPE mode choices (indices of PL_PARAM_MPE_IN_MODE). */
+#define PL_MPE_IN_MODE_AUTO (0) /* CLAP native always on; MIDI MPE via MCM RPN 6 */
+#define PL_MPE_IN_MODE_48ST (1) /* Force MPE Lower Zone Ch 2-16, +/-48 st bend */
+#define PL_MPE_IN_MODE_24ST (2) /* Force MPE Lower Zone Ch 2-16, +/-24 st bend */
+#define PL_MPE_IN_MODE_12ST (3) /* Force MPE Lower Zone Ch 2-16, +/-12 st bend */
 
 /* WP-116: Slots 1..8 and 9..16 are NOT contiguous in PL_ParamId. Always map
  * slotIndex 0..15 through this helper instead of `PL_PARAM_HARMONY_SLOT_1 + k`. */

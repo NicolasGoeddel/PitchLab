@@ -330,7 +330,8 @@ static int vu_ui_sorted_notes(const PL_UiState* ui, int out[PL_MAX_VOICES])
 
 static PL_MidiInEvent vu_note_event(int type, int note, int velocity)
 {
-    PL_MidiInEvent e;
+    PL_MidiInEvent e = {0};
+
     memset(&e, 0, sizeof(e));
     e.sampleOffset = 0;
     e.type = type;
@@ -692,7 +693,8 @@ static void test_vu6(void)
     PL_Instance* s;
     VuInstState st;
     PL_UiState ui;
-    PL_MidiInEvent ev[1];
+    PL_MidiInEvent ev[1] = {0};
+
     int base[PL_MAX_VOICES], after[PL_MAX_VOICES];
     int baseSlot[PL_MAX_VOICES];
     int nBase, nAfter, i, ok;
@@ -871,7 +873,8 @@ static void test_vu8(void)
     PL_Instance* s;
     VuInstState st;
     PL_UiState ui;
-    PL_MidiInEvent ev[2];
+    PL_MidiInEvent ev[2] = {0};
+
     int ok;
 
     vu_defaults(&b);

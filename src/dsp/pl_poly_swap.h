@@ -209,6 +209,14 @@ void pl_poly_swap_clear_harmony_pans(PL_PolySwap* s);
 void pl_poly_swap_note_on(PL_PolySwap* s, int note, int velocity);
 void pl_poly_swap_note_off(PL_PolySwap* s, int note);
 void pl_poly_swap_all_notes_off(PL_PolySwap* s);
+/* WP-87b: scoped note/expression passthroughs (legacy args = identical). */
+int pl_poly_swap_note_on_expr(PL_PolySwap* s, int note, int velocity, int channel, int32_t noteId,
+                              float initTuneSemis);
+void pl_poly_swap_note_off_expr(PL_PolySwap* s, int note, int channel, int32_t noteId);
+void pl_poly_swap_set_voice_tuning_expr(PL_PolySwap* s, int note, int channel, int32_t noteId,
+                                        float tuneSemis, int snapNow);
+void pl_poly_swap_set_voice_pressure_expr(PL_PolySwap* s, int note, int channel, int32_t noteId,
+                                          float pressure01);
 
 /* Stimmen-Uebernahme (WP-49, Ein-Stimmen-Modi): Note und Ziel-Faktor auf die
  * laufende Stimme, ohne neue Stimme, ohne Verdraengungsblende und ohne

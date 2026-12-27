@@ -315,9 +315,18 @@ void PitchLabDpfUI::drawDeckVoices(ImVec2 pos, ImVec2 size)
         static_cast<int>(values[PL_PARAM_VOICE_UNISON] + 0.5f);
     const int uniSrc =
         static_cast<int>(values[PL_PARAM_PITCH_SOURCE] + 0.5f);
-    char uniBadge[32];
+    const int maxV = static_cast<int>(values[PL_PARAM_MAX_VOICES] + 0.5f);
+    const bool overflowWarn = (uniSrc == PL_SRC_MIDI_POLY && haveUi_ && ui_.voiceLimitOverflow > 0);
+    char uniBadge[48];
     const char* uniBadgeText = "Latency-compensated Dry";
-    if (uniMode > 0 && uniSrc == PL_SRC_FIXED_STACK)
+    ImU32 uniBadgeCol = t.emerald;
+    if (overflowWarn) {
+        const int held = std::max(ui_.midiInHeldVoices, maxV + ui_.voiceLimitOverflow);
+        std::snprintf(uniBadge, sizeof(uniBadge), "Max Voices %d < %d!", maxV, held);
+        uniBadgeText = uniBadge;
+        uniBadgeCol = t.amber;
+    }
+    else if (uniMode > 0 && uniSrc == PL_SRC_FIXED_STACK)
         uniBadgeText = "Fixed Stack uses Stack Fill";
     else if (uniMode > 0 && uniSrc >= 2 && uniSrc <= 5)
     {
@@ -326,8 +335,8 @@ void PitchLabDpfUI::drawDeckVoices(ImVec2 pos, ImVec2 size)
         uniBadgeText = uniBadge;
     }
 
-    if (beginCard("##vmB", p2, ImVec2(w2, size.y), "Voice Pool & Stereo Mix",
-                  t.emerald, uniBadgeText, t.emerald))
+    if (beginCard("##vmB", p2, ImVec2(w2, size.y), "Voice Pool & Stereo Mix", uniBadgeCol,
+                  uniBadgeText, uniBadgeCol))
     {
         const float cw = cardContentWidth();
         drawLabeledSlider("Max Voices", PL_PARAM_MAX_VOICES, t.emerald, cw);
@@ -347,6 +356,12 @@ void PitchLabDpfUI::drawDeckVoices(ImVec2 pos, ImVec2 size)
                           cw, "%+.1f dB");
         drawLabeledSlider("Choir Air", PL_PARAM_CHOIR_AIR_DB, t.emerald,
                           cw, "%+.1f dB");
+        if (overflowWarn) {
+            const int held = std::max(ui_.midiInHeldVoices, maxV + ui_.voiceLimitOverflow);
+            ImGui::TextColored(toVec4(t.amber),
+                               "Voice limit exceeded (%d held / %d max) — increase Max Voices",
+                               held, maxV);
+        }
     }
     endCard();
     return;
@@ -360,13 +375,24 @@ void PitchLabDpfUI::drawDeckMidi(ImVec2 pos, ImVec2 size)
     const float w2 = size.x - w1 - gap;
     const ImVec2 p2(pos.x + w1 + gap, pos.y);
 
-    if (beginCard("##miA", pos, ImVec2(w1, size.y), "MIDI-In Expression",
-                  t.cyan, "CC1 · CC64 · PB · AT", t.cyan))
+    const bool clapExpr = (plugin != nullptr && plugin->clapNativePolyExpr());
+    const char* inBadge = "CC1 · CC64 · PB · AT";
+    ImU32 inBadgeCol = t.cyan;
+    if (clapExpr) {
+        inBadge = "CLAP 16v In";
+        inBadgeCol = t.emerald;
+    }
+    else if (haveUi_ && ui_.mpeInZoneActive != 0) {
+        inBadge = "MPE In";
+        inBadgeCol = t.cyan;
+    }
+    if (beginCard("##miA", pos, ImVec2(w1, size.y), "MIDI-In Expression", t.cyan, inBadge,
+                  inBadgeCol))
     {
         const float cw = cardContentWidth();
-        /* WP-114: six rows must fit the compact 760x640 deck without a
-         * scrollbar; at normal desktop height keep the roomy spacing. */
-        rowPitchOverride_ = (size.y < 230.0f) ? 20.0f : 0.0f;
+        /* WP-87b: seven compact rows must fit the compact 760x640 deck
+         * without a scrollbar (like Pitch Control & Glide's 8 rows). */
+        rowPitchOverride_ = (size.y < 250.0f) ? 20.0f : 0.0f;
         drawLabeledSlider("Pitch Wheel Range", PL_PARAM_PITCH_WHEEL_RANGE,
                           t.cyan, cw, "%.0f st");
         drawLabeledSlider("Velocity Depth", PL_PARAM_VELOCITY_DEPTH,
@@ -378,12 +404,13 @@ void PitchLabDpfUI::drawDeckMidi(ImVec2 pos, ImVec2 size)
         drawParamControl(PL_PARAM_SUSTAIN_MODE, t.cyan, cw);
         drawLabeledSlider("Freeze MIDI CC", PL_PARAM_FREEZE_MIDI_CC,
                           t.cyan, cw);
+        /* WP-87b: incoming MPE / CLAP note-expression mode. */
+        drawParamControl(PL_PARAM_MPE_IN_MODE, t.cyan, cw);
         rowPitchOverride_ = 0.0f;
     }
     endCard();
 
     const int midiOutMode = static_cast<int>(values[PL_PARAM_MIDI_OUT_MODE] + 0.5f);
-    const bool clapExpr = (plugin != nullptr && plugin->clapNativePolyExpr());
     const char* midiBadge = "Ch 1 Mono";
     ImU32 midiBadgeColor = t.emerald;
     if (midiOutMode == PL_MIDI_OUT_MODE_VOICES_MIDI) {

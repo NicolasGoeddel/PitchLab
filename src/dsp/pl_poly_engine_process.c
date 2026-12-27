@@ -719,7 +719,10 @@ static void poly_track_voice_factors(PL_PolyEngine* eng, int nV)
                 const float humSemis =
                     pl_humanize_voice_semis(eng->humanize, v);
                 (void)pl_pe_voice_vib_semis(eng, v, vo, &vibActive);
-                const int modActive = (vibActive != 0) || (humSemis != 0.0f);
+                const int exprTuneActive =
+                    (vo->exprTuneTarget != 0.0f || vo->exprTuneCur != 0.0f) ? 1 : 0;
+                const int modActive =
+                    (vibActive != 0) || (humSemis != 0.0f) || (exprTuneActive != 0);
                 const int glideActive = (vo->glideCurMidi >= 0.0f);
                 const int detMidi = pl_pe_is_det_midi_voice(eng, vo);
                 /* WP-99b: Bei aktivem Glide/Modulationspfad ist `tgt` der

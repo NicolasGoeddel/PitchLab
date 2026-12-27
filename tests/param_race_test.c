@@ -175,7 +175,8 @@ static void* audio_thread(void* arg)
     for (b = 0; b < RACE_BLOCKS; b++) {
         const float* in[2];
         float* out[2];
-        PL_MidiInEvent evs[2];
+        PL_MidiInEvent evs[2] = {0};
+
         PL_MidiOutEvent oev[RACE_MAX_OUT];
         int nev = 0, no = 0;
 

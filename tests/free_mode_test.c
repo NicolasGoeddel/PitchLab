@@ -331,7 +331,8 @@ static void test_panic_and_rt(void)
         const int len = (FM_N - pos < FM_BLOCK) ? (FM_N - pos) : FM_BLOCK;
         const float* pin[1];
         float* pout[1];
-        PL_MidiInEvent ev;
+        PL_MidiInEvent ev = {0};
+
         PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
         int no = 0;
         int nev = 0;

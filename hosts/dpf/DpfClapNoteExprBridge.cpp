@@ -126,11 +126,10 @@ bool CLAP_ABI bridgeNotePortsGet(const clap_plugin_t* const plugin, uint32_t ind
         info == nullptr)
         return false;
     if (!box->innerNotePorts->get(box->inner, index, is_input, info)) return false;
-    if (!is_input) {
-        info->supported_dialects =
-            CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI | CLAP_NOTE_DIALECT_MIDI_MPE;
-        info->preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
-    }
+    /* WP-87b: advertise native CLAP expressions on BOTH input and output. */
+    info->supported_dialects =
+        CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI | CLAP_NOTE_DIALECT_MIDI_MPE;
+    info->preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
     return true;
 }
 
@@ -193,6 +192,58 @@ void CLAP_ABI bridgeReset(const clap_plugin_t* const plugin)
     if (box->inner != nullptr && box->inner->reset != nullptr) box->inner->reset(box->inner);
 }
 
+struct PassInCtx
+{
+    const clap_input_events_t* src;
+    uint32_t idx[1024];
+    uint32_t count; /* number of pass-through events when !overflow */
+    uint32_t total; /* total number of pass-through events */
+    int overflow;
+};
+
+uint32_t CLAP_ABI bridgePassInSize(const clap_input_events_t* const list)
+{
+    const PassInCtx* const pc =
+        (list != nullptr) ? static_cast<const PassInCtx*>(list->ctx) : nullptr;
+    return (pc != nullptr) ? pc->total : 0u;
+}
+
+const clap_event_header_t* CLAP_ABI bridgePassInGet(const clap_input_events_t* const list,
+                                                    uint32_t index)
+{
+    const PassInCtx* const pc =
+        (list != nullptr) ? static_cast<const PassInCtx*>(list->ctx) : nullptr;
+    if (pc == nullptr || pc->src == nullptr || pc->src->get == nullptr) return nullptr;
+    if (!pc->overflow) {
+        if (index >= pc->count) return nullptr;
+        return pc->src->get(pc->src, pc->idx[index]);
+    }
+    /* Extreme fallback (>1024 non-note events): scan for the index-th
+     * non-consumed event without dropping anything. */
+    {
+        const uint32_t n = (pc->src->size != nullptr) ? pc->src->size(pc->src) : 0u;
+        uint32_t found = 0u;
+        for (uint32_t i = 0u; i < n; ++i) {
+            const clap_event_header_t* const ev = pc->src->get(pc->src, i);
+            PL_MidiInEvent tmp;
+            bool produced = false;
+            if (!translateClapEventToPlMidiIn(ev, tmp, produced)) {
+                if (found == index) return ev;
+                ++found;
+            }
+        }
+    }
+    return nullptr;
+}
+
+inline bool isExpressionPlEventType(int type) noexcept
+{
+    return type == PL_MIDIIN_PITCH_BEND || type == PL_MIDIIN_MOD_WHEEL ||
+           type == PL_MIDIIN_CHANNEL_PRESSURE || type == PL_MIDIIN_POLY_AFTERTOUCH ||
+           type == PL_MIDIIN_NOTE_TUNING || type == PL_MIDIIN_NOTE_PRESSURE ||
+           type == PL_MIDIIN_NOTE_BRIGHTNESS;
+}
+
 clap_process_status CLAP_ABI bridgeProcess(const clap_plugin_t* const plugin,
                                            const clap_process_t* const process)
 {
@@ -201,20 +252,98 @@ clap_process_status CLAP_ABI bridgeProcess(const clap_plugin_t* const plugin,
         process == nullptr)
         return CLAP_PROCESS_ERROR;
 
-    if (!box->hostSupportsClapExpr || box->plPlugin == nullptr || process->out_events == nullptr)
-        return box->inner->process(box->inner, process);
+    const bool useOutProxy =
+        box->hostSupportsClapExpr && box->plPlugin != nullptr && process->out_events != nullptr;
+    const bool useInProxy = box->plPlugin != nullptr && process->in_events != nullptr;
+
+    if (!useOutProxy && !useInProxy) return box->inner->process(box->inner, process);
 
     BridgeProxyCtx ctx;
     ctx.hostOut = process->out_events;
     ctx.box = box;
-
     clap_output_events_t proxyOut;
     proxyOut.ctx = &ctx;
     proxyOut.try_push = bridgeTryPush;
 
+    PL_MidiInEvent clapInBuf[512];
+    int clapInCount = 0;
+    int clapInDropped = 0;
+    PassInCtx passCtx{};
+    clap_input_events_t proxyIn;
+    proxyIn.ctx = &passCtx;
+    proxyIn.size = bridgePassInSize;
+    proxyIn.get = bridgePassInGet;
+
     clap_process_t proxyProc = *process;
-    proxyProc.out_events = &proxyOut;
-    return box->inner->process(box->inner, &proxyProc);
+    if (useOutProxy) proxyProc.out_events = &proxyOut;
+
+    if (useInProxy) {
+        const clap_input_events_t* const src = process->in_events;
+        const uint32_t nIn = (src != nullptr && src->size != nullptr) ? src->size(src) : 0u;
+        int totalProduced = 0;
+        int totalPass = 0;
+
+        passCtx.src = src;
+        passCtx.count = 0u;
+        passCtx.total = 0u;
+        passCtx.overflow = 0;
+
+        /* Pass 1: count produced events and collect pass-through indices. */
+        for (uint32_t i = 0u; i < nIn; ++i) {
+            const clap_event_header_t* const ev =
+                (src->get != nullptr) ? src->get(src, i) : nullptr;
+            if (ev == nullptr) continue;
+            PL_MidiInEvent plEv;
+            bool produced = false;
+            const bool consumed = translateClapEventToPlMidiIn(ev, plEv, produced);
+            if (consumed) {
+                if (produced) ++totalProduced;
+            }
+            else {
+                if (passCtx.count < 1024u)
+                    passCtx.idx[passCtx.count++] = i;
+                else
+                    passCtx.overflow = 1;
+                ++totalPass;
+            }
+        }
+        passCtx.total = static_cast<uint32_t>(totalPass);
+
+        /* Pass 2: fill clapInBuf (priority for Note/Sustain/CC on overflow).
+         * mode 0 = all events, 1 = non-expression (high priority), 2 = expr. */
+        auto collectPass = [&](int mode) {
+            for (uint32_t i = 0u; i < nIn; ++i) {
+                const clap_event_header_t* const ev =
+                    (src->get != nullptr) ? src->get(src, i) : nullptr;
+                if (ev == nullptr) continue;
+                PL_MidiInEvent plEv;
+                bool produced = false;
+                if (!translateClapEventToPlMidiIn(ev, plEv, produced) || !produced) continue;
+                const bool isExpr = isExpressionPlEventType(plEv.type);
+                if (mode == 1 && isExpr) continue;
+                if (mode == 2 && !isExpr) continue;
+                if (clapInCount < 512)
+                    clapInBuf[clapInCount++] = plEv;
+                else
+                    ++clapInDropped;
+            }
+        };
+        if (totalProduced <= 512) {
+            collectPass(0);
+        }
+        else {
+            collectPass(1); /* non-expression priority */
+            collectPass(2); /* expressions */
+        }
+
+        proxyProc.in_events = &proxyIn;
+        box->plPlugin->setClapBlockInEvents(clapInBuf, static_cast<uint32_t>(clapInCount),
+                                            static_cast<uint32_t>(clapInDropped));
+    }
+
+    const clap_process_status status = box->inner->process(box->inner, &proxyProc);
+    if (useInProxy) box->plPlugin->clearClapBlockInEvents();
+    return status;
 }
 
 const void* CLAP_ABI bridgeGetExtension(const clap_plugin_t* const plugin, const char* const id)

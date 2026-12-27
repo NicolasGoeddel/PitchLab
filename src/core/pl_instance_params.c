@@ -211,6 +211,10 @@ void pl_inst_apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mod
         /* WP-87a: blocklokal im Audio-Thread gelesen (process); kein Rebuild. */
         break;
 
+    case PL_PARAM_MPE_IN_MODE:
+        /* WP-87b: blocklokal im Audio-Thread gelesen (process); kein Rebuild. */
+        break;
+
     case PL_PARAM_BEND_RANGE:
     {
         const int range = (int)(value + 0.5f);

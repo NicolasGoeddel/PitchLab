@@ -105,7 +105,7 @@ extern "C" {
 #endif
 
 #define PL_INSTANCE_MAX_CHANNELS   (2)
-#define PL_INSTANCE_MAX_IN_EVENTS  (64)
+#define PL_INSTANCE_MAX_IN_EVENTS (256)
 #define PL_INSTANCE_MAX_OUT_EVENTS (256)
 
 typedef struct PL_Instance PL_Instance;
@@ -194,6 +194,10 @@ typedef struct {
     /* WP-87a: Multi-voice / MPE MIDI-Out live telemetry (relaxed atomics). */
     int midiOutActiveVoices; /* 0..16 currently sounding MIDI-Out voices */
     int midiOutClippedVoices; /* >0 when MPE 15-channel limit clips upper voices */
+    /* WP-87b: MIDI/MPE/CLAP input voice count & Max-Voices overflow telemetry. */
+    int midiInHeldVoices; /* 0..32 currently held/sustained notes in MIDI Poly */
+    int voiceLimitOverflow; /* >0 when held voices exceed Max Voices (held ~1.5 s) */
+    int mpeInZoneActive; /* 1 = MPE MIDI zone active (MCM or forced mode) */
 } PL_UiState;
 
 /* WP-34: Kategorien verworfener Events (deterministischer Ueberlauf).

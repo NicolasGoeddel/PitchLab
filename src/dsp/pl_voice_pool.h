@@ -332,6 +332,19 @@ typedef struct {
       * inFadeLen = durchgelaufen, 0 % Dauer-CPU). */
      int    inFadePos;
      int    inFadeLen;
+     /* WP-87b: Per-voice MPE / CLAP Note Expression identity & tuning.
+      *   voiceChannel : 0 = legacy MIDI (match by note only), 1..16 = MPE/CLAP ch.
+      *   voiceNoteId  : 0 = none, >0 = CLAP note_id + 1 (unique per note instance).
+      *   exprTuneTarget / exprTuneCur : per-voice pitch offset in semitones
+      *     (0.0f = exact legacy bypass, bit-identical). Snaps on Note-On, ~5 ms
+      *     1-pole smoothing on live updates so 5 ms stepped bends stay smooth. */
+     int voiceChannel;
+     int32_t voiceNoteId;
+     float exprTuneTarget;
+     float exprTuneCur;
+     int pendingVoiceChannel;
+     int32_t pendingVoiceNoteId;
+     float pendingExprTune;
  } PL_Voice;
 
 typedef struct PL_VoicePool PL_VoicePool;
@@ -507,6 +520,26 @@ float pl_voice_pool_get_smoothed_factor(const PL_VoicePool* pool, int voice);
  * Rueckgabe: Stimmen-Index oder -1. */
 int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor);
 int pl_voice_pool_note_on_vel(PL_VoicePool* pool, int note, int velocity, float factor);
+
+/* WP-87b: Channel/noteId-scoped note & expression APIs.
+ *   channel = 0 && noteId == 0 : legacy note-only matching (bit-identical).
+ *   noteId > 0                 : matches strictly by voiceNoteId.
+ *   channel > 0 && noteId == 0 : matches strictly by (voiceChannel, note). */
+int pl_voice_pool_note_on_expr(PL_VoicePool* pool, int note, int velocity, float factor,
+                               int channel, int32_t noteId, float initTuneSemis);
+/* Extended unison note-on carrying per-voice identity (used by
+ * pl_poly_engine_note_on_expr). Legacy note_on_unison forwards with zeros. */
+int pl_voice_pool_note_on_unison_expr(PL_VoicePool* pool, int note, int velocity, float factor,
+                                      int monoMode, int channel, int32_t noteId,
+                                      float initTuneSemis, uint16_t* triggeredMaskOut);
+void pl_voice_pool_note_off_expr(PL_VoicePool* pool, int note, int channel, int32_t noteId);
+void pl_voice_pool_set_voice_tuning_expr(PL_VoicePool* pool, int note, int channel, int32_t noteId,
+                                         float tuneSemis, int snapNow);
+void pl_voice_pool_set_voice_pressure_expr(PL_VoicePool* pool, int note, int channel,
+                                           int32_t noteId, float pressure01);
+/* WP-87b: frame-rate 1-pole coefficient of the per-voice tuning smoother
+ * (5 ms time constant at PL_POLY_FRAME_SIZE). Read by the poly engine. */
+float pl_voice_pool_get_expr_tune_coef(const PL_VoicePool* pool);
 
 /* Dauerhaft gehaltene Note (WP-46 Schritt 3, FREE-Pfad).
  *

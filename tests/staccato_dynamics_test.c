@@ -203,7 +203,8 @@ static void test_s1_staccato_lpc_stability(void)
 
             pl_rt_guard_enter("staccato_dynamics S1");
             for (pos = 0; pos + PS_BLK <= totalN; pos += PS_BLK) {
-                PL_MidiInEvent evs[4];
+                PL_MidiInEvent evs[4] = {0};
+
                 PL_MidiOutEvent oev[8];
                 int nev = 0, noev = 0;
                 const float* pin[1] = { in + pos };
@@ -332,7 +333,8 @@ static void test_s2_no_cue_b_hijack_and_no_dip(void)
 
         pl_rt_guard_enter("staccato_dynamics S2b");
         for (pos = 0; pos + PS_BLK <= totalN; pos += PS_BLK) {
-            PL_MidiInEvent evs[4];
+            PL_MidiInEvent evs[4] = {0};
+
             PL_MidiOutEvent oev[8];
             int nev = 0, noev = 0;
             const float* pin[1] = { in + pos };
@@ -574,7 +576,8 @@ static void test_s5_s7_lpc_attack_and_stability(void)
         PL_Instance* inst = pl_instance_create();
         PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
         int no = 0;
-        PL_MidiInEvent evOn;
+        PL_MidiInEvent evOn = {0};
+
         int lat, vowStart;
         double rFirst40, rSteady, diffDb, pk;
         char msg[160];
@@ -634,7 +637,8 @@ static void test_s5_s7_lpc_attack_and_stability(void)
         PL_Instance* inst = pl_instance_create();
         PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
         int no = 0;
-        PL_MidiInEvent evOn;
+        PL_MidiInEvent evOn = {0};
+
         int lat, vowStart;
         double rFirst40, rSteady, diffDb, pk;
         char msg[160];
@@ -693,7 +697,8 @@ static void test_s5_s7_lpc_attack_and_stability(void)
         PL_Instance* inst = pl_instance_create();
         PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
         int no = 0, lat, w;
-        PL_MidiInEvent evOn;
+        PL_MidiInEvent evOn = {0};
+
         double minDb = 999.0, maxDb = -999.0, spreadDb;
         char msg[160];
 
@@ -826,7 +831,8 @@ static void test_s8_down_pitch_c2_overshoot(void)
 
         pl_rt_guard_enter("staccato_dynamics S8");
         for (pos = 0; pos + PS_BLK <= totalN; pos += PS_BLK) {
-            PL_MidiInEvent evs[1];
+            PL_MidiInEvent evs[1] = {0};
+
             PL_MidiOutEvent oev[8];
             int nev = 0, noev = 0;
             const float* pin[1] = { in + pos };
@@ -956,7 +962,8 @@ static void test_s9_formant_accuracy(void)
 
         pl_rt_guard_enter("staccato_dynamics S9");
         for (pos = 0; pos + PS_BLK <= totalN; pos += PS_BLK) {
-            PL_MidiInEvent evs[1];
+            PL_MidiInEvent evs[1] = {0};
+
             PL_MidiOutEvent oev[8];
             int nev = 0, noev = 0;
             const float* pin[1] = { in + pos };

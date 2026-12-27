@@ -300,6 +300,46 @@ void pl_voice_pool_tick_recent(PL_VoicePool* pool, float dtMs)
 /*                          Stimmen-Allokation                               */
 /* ------------------------------------------------------------------------- */
 
+void pl_vp_clear_voice_identity(PL_Voice* vo)
+{
+    if (vo == NULL) return;
+    vo->voiceChannel = 0;
+    vo->voiceNoteId = 0;
+    vo->exprTuneTarget = 0.0f;
+    vo->exprTuneCur = 0.0f;
+    vo->pendingVoiceChannel = 0;
+    vo->pendingVoiceNoteId = 0;
+    vo->pendingExprTune = 0.0f;
+}
+
+/* WP-87b: identity matching helper.  For legacy (channel 0, noteId 0) this
+ * is exactly the old note-only comparison, so existing behaviour is
+ * bit-identical. */
+int pl_vp_voice_matches_id(const PL_Voice* vo, int note, int channel, int32_t noteId)
+{
+    if (vo == NULL) return 0;
+    if (noteId > 0) return vo->voiceNoteId == noteId;
+    if (channel > 0) return vo->voiceChannel == channel && (note < 0 || vo->note == note);
+    return note >= 0 && vo->note == note;
+}
+
+int pl_vp_voice_pending_matches_id(const PL_Voice* vo, int note, int channel, int32_t noteId)
+{
+    if (vo == NULL) return 0;
+    if (noteId > 0) return vo->pendingVoiceNoteId == noteId;
+    if (channel > 0)
+        return vo->pendingVoiceChannel == channel && (note < 0 || vo->pendingNote == note);
+    return note >= 0 && vo->pendingNote == note;
+}
+
+static float vp_clamp_tune_semis(float semis)
+{
+    if (!isfinite(semis)) return 0.0f;
+    if (semis < -96.0f) return -96.0f;
+    if (semis > 96.0f) return 96.0f;
+    return semis;
+}
+
 int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor)
 {
     return pl_voice_pool_note_on_vel(pool, note, 127, factor);
@@ -308,11 +348,19 @@ int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor)
 int pl_vp_note_on_vel_ex(PL_VoicePool* pool, int note, int velocity, float factor,
                                int* reusedOut)
 {
+    return pl_vp_note_on_vel_id_ex(pool, note, velocity, factor, 0, 0, 0.0f, reusedOut);
+}
+
+int pl_vp_note_on_vel_id_ex(PL_VoicePool* pool, int note, int velocity, float factor, int channel,
+                            int32_t noteId, float initTuneSemis, int* reusedOut)
+{
     int v, freeV = -1, stealV = -1;
     unsigned long long bestOrder = 0;
     float bestGain = 0.0f;
     int maxV;
     int vel;
+    const int legacy = (channel == 0 && noteId == 0) ? 1 : 0;
+    const float initTune = vp_clamp_tune_semis(initTuneSemis);
 
     if (reusedOut != NULL) *reusedOut = 0;
     if (pool == NULL)
@@ -325,20 +373,32 @@ int pl_vp_note_on_vel_ex(PL_VoicePool* pool, int note, int velocity, float facto
     if (pool->portamentoMode >= 0)
         pl_vp_recent_new_cluster(pool);
 
-    /* (a1) gleiche Note bereits vorhanden -> wiederverwenden (kein Reset). */
+    /* (a1) gleiche Note/Identitaet bereits vorhanden -> wiederverwenden. */
     for (v = 0; v < maxV; v++) {
         PL_Voice* vo = &pool->voices[v];
-        if (((vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING) && vo->note == note) ||
-            (vo->state == PL_VOICE_STEALING && vo->pendingNote == note)) {
-            if (vo->state == PL_VOICE_STEALING) {
+        const int activeMatch = (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING)
+                                    ? pl_vp_voice_matches_id(vo, note, channel, noteId)
+                                    : 0;
+        const int stealMatch = (vo->state == PL_VOICE_STEALING)
+                                   ? pl_vp_voice_pending_matches_id(vo, note, channel, noteId)
+                                   : 0;
+        if (activeMatch || stealMatch) {
+            if (stealMatch) {
                 vo->pendingFactor = factor;
                 vo->pendingVelocity = vel;
                 vo->pendingIsHeldVoice = 0;
+                vo->pendingVoiceChannel = channel;
+                vo->pendingVoiceNoteId = noteId;
+                vo->pendingExprTune = initTune;
             } else {
                 vo->factor = factor;
                 vo->velocity = vel;
                 vo->polyAftertouch = 0.0f;
                 vo->isHeldVoice = 0;
+                vo->voiceChannel = channel;
+                vo->voiceNoteId = noteId;
+                vo->exprTuneTarget = initTune;
+                if (vo->gain <= 0.0f) vo->exprTuneCur = initTune;
                 if (vo->envStage == PL_ENV_LEGACY)
                     vo->envStage = PL_ENV_SUSTAIN;
                 if (vo->gain <= 0.0f) {
@@ -352,14 +412,29 @@ int pl_vp_note_on_vel_ex(PL_VoicePool* pool, int note, int velocity, float facto
         }
     }
 
-    /* (a2) WP-119: kurz ausklingende Stimme derselben Note nahtlos
-     * uebernehmen (kein DSP-Reset, kein Priming, kein Humanizer-Retrigger). */
+    /* (a2) WP-119: kurz ausklingende Stimme nahtlos uebernehmen. Legacy
+     * matches by note only; CLAP matches releasing slots of the same note
+     * and assigns its noteId/identity; MPE matches (channel, note). */
     {
         const int maxRelSamp = pl_vp_reattach_max_samples(pool);
         int reattachV = -1;
         for (v = 0; v < maxV; v++) {
             const PL_Voice* vo = &pool->voices[v];
-            if (!pl_vp_can_reattach_same_note(pool, vo, note, maxRelSamp)) continue;
+            int match;
+            if (legacy) {
+                match = pl_vp_can_reattach_same_note(pool, vo, note, maxRelSamp);
+            } else if (noteId > 0) {
+                match = (vo->state == PL_VOICE_RELEASING && vo->note == note &&
+                         vo->releaseSamples <= maxRelSamp && vo->gain > 1.0e-4f)
+                            ? 1
+                            : 0;
+            } else {
+                match = (vo->state == PL_VOICE_RELEASING && vo->voiceChannel == channel &&
+                         vo->note == note && vo->releaseSamples <= maxRelSamp && vo->gain > 1.0e-4f)
+                            ? 1
+                            : 0;
+            }
+            if (!match) continue;
             if (reattachV < 0 || vo->gain > pool->voices[reattachV].gain + 1.0e-6f ||
                 (fabsf(vo->gain - pool->voices[reattachV].gain) <= 1.0e-6f &&
                  vo->releaseSamples < pool->voices[reattachV].releaseSamples)) {
@@ -367,7 +442,14 @@ int pl_vp_note_on_vel_ex(PL_VoicePool* pool, int note, int velocity, float facto
             }
         }
         if (reattachV >= 0) {
-            pl_vp_reattach_releasing(pool, &pool->voices[reattachV], vel, factor);
+            PL_Voice* vo = &pool->voices[reattachV];
+            pl_vp_reattach_releasing(pool, vo, vel, factor);
+            if (!legacy) {
+                vo->voiceChannel = channel;
+                vo->voiceNoteId = noteId;
+                vo->exprTuneTarget = initTune;
+                vo->exprTuneCur = initTune;
+            }
             pl_vp_recent_invalidate_note(pool, note);
             if (reusedOut != NULL) *reusedOut = 1;
             return reattachV;
@@ -396,6 +478,14 @@ int pl_vp_note_on_vel_ex(PL_VoicePool* pool, int note, int velocity, float facto
         vo->pendingFactor = factor;
         vo->startFactor = startFactor;
         vo->pendingStartFactor = startFactor;
+        /* WP-87b: identity & snapped per-voice tuning (zero attack pitch lag). */
+        vo->voiceChannel = channel;
+        vo->voiceNoteId = noteId;
+        vo->exprTuneTarget = initTune;
+        vo->exprTuneCur = initTune;
+        vo->pendingVoiceChannel = 0;
+        vo->pendingVoiceNoteId = 0;
+        vo->pendingExprTune = initTune;
         /* Portamento: die Engine schiebt diese gebrochene MIDI-Lage pro Frame
          * Richtung Ziel und rechnet daraus den Basis-Faktor. */
         vo->glideCurMidi = startMidi;
@@ -488,6 +578,9 @@ int pl_vp_note_on_vel_ex(PL_VoicePool* pool, int note, int velocity, float facto
         vo->pendingGlideCurMidi = startMidi;
         vo->pendingVelocity = vel;
         vo->pendingIsHeldVoice = 0;
+        vo->pendingVoiceChannel = channel;
+        vo->pendingVoiceNoteId = noteId;
+        vo->pendingExprTune = initTune;
         vo->state = PL_VOICE_STEALING;         /* 20-ms-Fade-out, dann Uebernahme */
         vo->startOrder = ++pool->orderCounter; /* gilt als "neu" fuer weitere Steals */
     }
@@ -525,6 +618,7 @@ int pl_voice_pool_hold_note(PL_VoicePool* pool, int note, float factor)
             vo->glideCurFactor = factor;
             vo->isHeldVoice = 1;
             vo->envStage = PL_ENV_LEGACY;
+            pl_vp_clear_voice_identity(vo);
             return v;
         }
     }
@@ -562,6 +656,7 @@ int pl_voice_pool_hold_note(PL_VoicePool* pool, int note, float factor)
         vo->glideCurMidi  = -1.0f;
         vo->glideCurFactor = factor;
         vo->pendingGlideCurMidi = -1.0f;
+        pl_vp_clear_voice_identity(vo);
         vo->velocity      = 127;
         vo->pendingVelocity = 127;
         vo->isHeldVoice   = 1;
@@ -834,6 +929,7 @@ int pl_voice_pool_takeover_note_vel(PL_VoicePool* pool, int note, int velocity,
         vo->polyAftertouch = 0.0f;
         vo->isHeldVoice   = 0;
         vo->pendingIsHeldVoice = 0;
+        pl_vp_clear_voice_identity(vo);
 
         if (pool->glideMs <= 0.0f) {
             /* Kein Glide: Ziel sofort setzen. Die Engine folgt bei tau == 0
@@ -901,12 +997,108 @@ void pl_voice_pool_note_off(PL_VoicePool* pool, int note)
             vo->pendingIsClone = 0;
             vo->pendingUnisonRank = 0;
             vo->pendingIsHeldVoice = 0;
+            vo->pendingVoiceChannel = 0;
+            vo->pendingVoiceNoteId = 0;
+            vo->pendingExprTune = 0.0f;
         }
     }
     if (PL_ATOMIC_LOAD_RLX(&pool->unisonMode) != PL_UNISON_OFF) {
         pool->unisonFillTimerMs = 0.0f;
         pool->unisonFillPending = 1;
     }
+}
+
+void pl_voice_pool_note_off_expr(PL_VoicePool* pool, int note, int channel, int32_t noteId)
+{
+    int v;
+    int maxV;
+    if (pool == NULL) return;
+    if (channel == 0 && noteId == 0) {
+        pl_voice_pool_note_off(pool, note);
+        return;
+    }
+    maxV = pl_vp_effective_max(pool);
+    for (v = 0; v < maxV; v++) {
+        PL_Voice* vo = &pool->voices[v];
+        if ((vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING) &&
+            pl_vp_voice_matches_id(vo, note, channel, noteId)) {
+            if (!vo->isClone)
+                pl_vp_recent_record(pool, vo->note,
+                                    (vo->glideCurMidi >= 0.0f) ? vo->glideCurMidi : (float)vo->note,
+                                    pl_vp_voice_current_factor(pool, v));
+            vo->releaseAgeMs = 0.0f;
+            vo->releaseSamples = 0;
+            pl_vp_begin_release(pool, vo);
+            vo->state = PL_VOICE_RELEASING;
+            vo->polyAftertouch = 0.0f;
+        } else if (vo->state == PL_VOICE_STEALING &&
+                   pl_vp_voice_pending_matches_id(vo, note, channel, noteId)) {
+            vo->pendingNote = -1;
+            vo->pendingIsClone = 0;
+            vo->pendingUnisonRank = 0;
+            vo->pendingIsHeldVoice = 0;
+            vo->pendingVoiceChannel = 0;
+            vo->pendingVoiceNoteId = 0;
+            vo->pendingExprTune = 0.0f;
+        }
+    }
+    if (PL_ATOMIC_LOAD_RLX(&pool->unisonMode) != PL_UNISON_OFF) {
+        pool->unisonFillTimerMs = 0.0f;
+        pool->unisonFillPending = 1;
+    }
+}
+
+void pl_voice_pool_set_voice_tuning_expr(PL_VoicePool* pool, int note, int channel, int32_t noteId,
+                                         float tuneSemis, int snapNow)
+{
+    int v, maxV;
+    const float tune = vp_clamp_tune_semis(tuneSemis);
+    const int wildcardAll = (note < 0 && channel == 0 && noteId == 0) ? 1 : 0;
+    if (pool == NULL) return;
+    maxV = pl_vp_effective_max(pool);
+    for (v = 0; v < maxV; v++) {
+        PL_Voice* vo = &pool->voices[v];
+        const int activeState = (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING ||
+                                 vo->state == PL_VOICE_RELEASING)
+                                    ? 1
+                                    : 0;
+        if (activeState && (wildcardAll || pl_vp_voice_matches_id(vo, note, channel, noteId))) {
+            if (snapNow != 0 || vo->activeAgeMs <= 0.0f) {
+                vo->exprTuneTarget = tune;
+                vo->exprTuneCur = tune;
+            } else {
+                vo->exprTuneTarget = tune;
+            }
+        }
+        if (vo->state == PL_VOICE_STEALING &&
+            (wildcardAll || pl_vp_voice_pending_matches_id(vo, note, channel, noteId))) {
+            vo->pendingExprTune = tune;
+        }
+    }
+}
+
+void pl_voice_pool_set_voice_pressure_expr(PL_VoicePool* pool, int note, int channel,
+                                           int32_t noteId, float pressure01)
+{
+    int v, maxV;
+    const int wildcardAll = (note < 0 && channel == 0 && noteId == 0) ? 1 : 0;
+    if (pool == NULL) return;
+    if (!isfinite(pressure01) || pressure01 < 0.0f) pressure01 = 0.0f;
+    if (pressure01 > 1.0f) pressure01 = 1.0f;
+    maxV = pl_vp_effective_max(pool);
+    for (v = 0; v < maxV; v++) {
+        PL_Voice* vo = &pool->voices[v];
+        if ((vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING ||
+             vo->state == PL_VOICE_RELEASING) &&
+            (wildcardAll || pl_vp_voice_matches_id(vo, note, channel, noteId))) {
+            vo->polyAftertouch = pressure01;
+        }
+    }
+}
+
+float pl_voice_pool_get_expr_tune_coef(const PL_VoicePool* pool)
+{
+    return (pool != NULL) ? pool->exprTuneCoef : 0.0f;
 }
 
 void pl_voice_pool_all_off(PL_VoicePool* pool)
@@ -939,6 +1131,7 @@ void pl_voice_pool_all_off(PL_VoicePool* pool)
             pl_vp_begin_release(pool, vo);
             vo->state = PL_VOICE_RELEASING;
         }
+        pl_vp_clear_voice_identity(vo);
     }
 }
 

@@ -30,35 +30,34 @@ static int g_failures = 0;
     } while (0)
 
 static const char* const kExpectedIds[] = {
-    "pitchSemitones", "fftSize", "oversampling", "a4", "fixedReferenceNote",
-    "confidenceGate", "pitchThreshold", "midiOutEnabled", "bendRange",
-    "pitchSource", "pitchReference", "glideMs", "maxVoices", "voiceMix",
-    "dryWet", "spread", "velocityFloor", "velocityCeiling",
-    "engineMotor",  /* WP-48b, bewusst am Ende */
+    "pitchSemitones", "fftSize", "oversampling", "a4", "fixedReferenceNote", "confidenceGate",
+    "pitchThreshold", "midiOutEnabled", "bendRange", "pitchSource", "pitchReference", "glideMs",
+    "maxVoices", "voiceMix", "dryWet", "spread", "velocityFloor", "velocityCeiling",
+    "engineMotor", /* WP-48b, bewusst am Ende */
     "formantShiftRatio", /* WP-62, bewusst am Ende */
-    "formantMix",   /* WP-70a, bewusst am Ende */
+    "formantMix", /* WP-70a, bewusst am Ende */
     "pitchMinHz", "pitchMaxHz", /* WP-62-Rest */
     "lpcOrder", "trackingResponsiveness", /* WP-62-Rest */
-    "formantMode",  /* WP-61, bewusst am Ende */
-    "psyncWindowMs",/* Pitch-Sync FFT, bewusst am Ende */
+    "formantMode", /* WP-61, bewusst am Ende */
+    "psyncWindowMs", /* Pitch-Sync FFT, bewusst am Ende */
     "pitchWheelRange", "velocityDepth", "modDepthCents", "aftertouchMode", /* Paket M */
     "multiResShortFft", "multiResSplitHz", /* Paket F.1c */
     "beatboxBypass", /* Paket G */
-    "formantModel",  /* Paket H */
+    "formantModel", /* Paket H */
     /* WP-81a: Skalen-Harmonizer, ausschliesslich am Ende. */
     "harmonyKey", "harmonyScale", "harmonyVoicing", "harmonyTrack",
     /* WP-81b: Chord Hold, ausschliesslich am Ende. */
     "harmonyChordHold",
     /* WP-81c: Choir-Register und Snap/Pull, ausschliesslich am Ende. */
-    "harmonyPullSec", "harmonyAvoidLead",
-    "harmonySlot1", "harmonySlot2", "harmonySlot3", "harmonySlot4",
+    "harmonyPullSec", "harmonyAvoidLead", "harmonySlot1", "harmonySlot2", "harmonySlot3",
+    "harmonySlot4",
     /* WP-81d: vier weitere Custom-Choir-Slots, ausschliesslich am Ende. */
     "harmonySlot5", "harmonySlot6", "harmonySlot7", "harmonySlot8",
     /* WP-81e: Choir Motion. */
     "harmonyMotion",
     /* WP-82: Voice-Humanizing, ausschliesslich am Ende. */
-    "humanizeAmount", "humanizeTimingMs", "humanizeDetuneCents",
-    "humanizeScoop", "humanizeDynamics",
+    "humanizeAmount", "humanizeTimingMs", "humanizeDetuneCents", "humanizeScoop",
+    "humanizeDynamics",
     /* WP-92: Choir Tone und Portamento, ausschliesslich am Ende (gesamt 59). */
     "choirBassDb", "choirAirDb", "portamentoMode",
     /* WP-95: Detection-Profil und Pegelgate, ausschliesslich am Ende. */
@@ -69,14 +68,13 @@ static const char* const kExpectedIds[] = {
     "detectorSyncMode",
     /* WP-97: umschaltbares Verfahren + Input-2-(Sidechain-)Konfiguration,
      * ausschliesslich am Ende (gesamt 70). */
-    "pitchDetector", "refPitchDetector", "refDetectionProfile",
-    "refPitchMinHz", "refPitchMaxHz", "refLevelGateDb",
+    "pitchDetector", "refPitchDetector", "refDetectionProfile", "refPitchMinHz", "refPitchMaxHz",
+    "refLevelGateDb",
     /* WP-98: Formant Spread, ausschliesslich am Ende (gesamt 71). */
     "humanizeFormantSpread",
     /* WP-99: Fixed Stack, ausschliesslich am Ende (gesamt 80). */
-    "stackSlot1", "stackSlot2", "stackSlot3", "stackSlot4",
-    "stackSlot5", "stackSlot6", "stackSlot7", "stackSlot8",
-    "stackFill",
+    "stackSlot1", "stackSlot2", "stackSlot3", "stackSlot4", "stackSlot5", "stackSlot6",
+    "stackSlot7", "stackSlot8", "stackFill",
     /* WP-99c: universeller Attack-Retrigger, ausschliesslich am Ende
      * (gesamt 81). */
     "humanizeRetriggerMs",
@@ -87,15 +85,15 @@ static const char* const kExpectedIds[] = {
     /* WP-111: Formant Lookahead, ausschliesslich am Ende (gesamt 84). */
     "formantLookahead",
     /* WP-114 / WP-114b: Audio Freeze & Voice ADSR, am Ende (gesamt 95). */
-    "freezeActive", "freezeMode", "freezePitchFollow", "freezeXfadePct",
-    "freezeAutoLevel", "sustainMode", "freezeMidiCc",
-    "envAttackMs", "envDecayMs", "envSustainPct", "envReleaseMs",
+    "freezeActive", "freezeMode", "freezePitchFollow", "freezeXfadePct", "freezeAutoLevel",
+    "sustainMode", "freezeMidiCc", "envAttackMs", "envDecayMs", "envSustainPct", "envReleaseMs",
     /* WP-116: Custom-Choir-Slots 9..16, am Ende (gesamt 103). */
-    "harmonySlot9", "harmonySlot10", "harmonySlot11", "harmonySlot12",
-    "harmonySlot13", "harmonySlot14", "harmonySlot15", "harmonySlot16",
+    "harmonySlot9", "harmonySlot10", "harmonySlot11", "harmonySlot12", "harmonySlot13",
+    "harmonySlot14", "harmonySlot15", "harmonySlot16",
     /* WP-87a: MIDI-Out-Modus und MPE-Bend-Range, am Ende (gesamt 105). */
-    "midiOutMode", "mpeOutBendRange"
-};
+    "midiOutMode", "mpeOutBendRange",
+    /* WP-87b: eingehender MPE-/CLAP-Modus, am Ende (gesamt 106). */
+    "mpeInMode"};
 
 static int is_automatable(const char* id)
 {
@@ -209,8 +207,8 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 105);   /* WP-81a..WP-116 + WP-87a */
-    CHECK(pl_params_count() == 105);
+    CHECK(expectedCount == 106); /* WP-81a..WP-116 + WP-87a/b */
+    CHECK(pl_params_count() == 106);
     CHECK(pl_params_count() == expectedCount);
 
     /* WP-87a: MIDI-Out-Modus und MPE-Bend-Range (Indizes 103/104). */
@@ -249,6 +247,25 @@ int main(void)
               == PL_PARAM_MPE_OUT_BEND_RANGE);
         CHECK(pl_params_target(PL_PARAM_MPE_OUT_BEND_RANGE)
               == PL_TARGET_MIDI_OUT);
+    }
+
+    /* WP-87b: MPE In mode (index 105, choices Auto / MPE 48 / 24 / 12 st). */
+    {
+        static const char* const inModeChoices[] = {"Auto", "MPE 48 st", "MPE 24 st", "MPE 12 st"};
+        const PL_ParamDesc* d = pl_params_find("mpeInMode");
+        CHECK(d != NULL);
+        CHECK(d && d->type == PL_PARAM_CHOICE);
+        CHECK(d && d->min == 0.0 && d->max == 3.0 && d->def == 0.0);
+        CHECK(d && d->step == 1.0 && d->automatable == 0);
+        CHECK(d && strcmp(d->label, "MPE In") == 0);
+        CHECK(d && strcmp(d->uiGroup, "MIDI") == 0);
+        CHECK(d && d->choices != NULL && d->nChoices == 4);
+        CHECK(d && strings_equal(d->choices, d->nChoices, inModeChoices, 4));
+        CHECK(pl_params_choice_label(PL_PARAM_MPE_IN_MODE, 0) != NULL &&
+              strcmp(pl_params_choice_label(PL_PARAM_MPE_IN_MODE, 0), "Auto") == 0);
+        CHECK(pl_params_index_of("mpeInMode") == 105);
+        CHECK(pl_params_index_of("mpeInMode") == PL_PARAM_MPE_IN_MODE);
+        CHECK(pl_params_target(PL_PARAM_MPE_IN_MODE) == PL_TARGET_POLY_ENGINE);
     }
 
     /* WP-98/WP-99c: Metadaten des Formant-Spread-Parameters (0..50 %). */
@@ -439,7 +456,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 105);
+    CHECK((int)PL_PARAM_COUNT == 106);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {

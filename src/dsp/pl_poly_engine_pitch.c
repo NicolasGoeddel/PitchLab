@@ -236,6 +236,12 @@ float pl_pe_voice_target_factor_note_v(const PL_PolyEngine* eng, int v,
                 *vibActiveOut = 1;
         }
     }
+    /* WP-87b: per-voice MPE/CLAP tuning is part of the modulation path so it
+     * bypasses Glide lag and updates at frame rate. Zero = exact bypass. */
+    if (vo != NULL && vo->exprTuneCur != 0.0f && isfinite(vo->exprTuneCur)) {
+        vibSemis += vo->exprTuneCur;
+        if (vibActiveOut != NULL) *vibActiveOut = 1;
+    }
     if (vo != NULL && vo->factorOverrideValid)
         return poly_apply_offset_and_clamp_ex(eng, (double)vo->factorOverride,
                                               vibSemis);
@@ -336,6 +342,10 @@ static float poly_voice_mod_semis(const PL_PolyEngine* eng, int v,
 {
     float mod = pl_pe_voice_vib_semis(eng, v, vo, vibActiveOut);
     mod += pl_humanize_voice_semis(eng->humanize, v);
+    if (vo != NULL && vo->exprTuneCur != 0.0f && isfinite(vo->exprTuneCur)) {
+        mod += vo->exprTuneCur;
+        if (vibActiveOut != NULL) *vibActiveOut = 1;
+    }
     return mod;
 }
 
@@ -397,6 +407,18 @@ void pl_pe_update_frame_factors(PL_PolyEngine* eng, int nV)
 
         if (!pl_voice_pool_voice_needs_process(eng->pool, v))
             continue;
+
+        /* WP-87b: advance the 5 ms per-voice tuning smoother once per frame. */
+        if (vo->exprTuneCur != vo->exprTuneTarget) {
+            const float coef = pl_voice_pool_get_expr_tune_coef(eng->pool);
+            if (coef >= 1.0f) {
+                vo->exprTuneCur = vo->exprTuneTarget;
+            } else {
+                vo->exprTuneCur += coef * (vo->exprTuneTarget - vo->exprTuneCur);
+                if (fabsf(vo->exprTuneTarget - vo->exprTuneCur) < 1.0e-4f)
+                    vo->exprTuneCur = vo->exprTuneTarget;
+            }
+        }
 
         modSemis = poly_voice_mod_semis(eng, v, vo, &vibActive);
         glideActive = (vo->glideCurMidi >= 0.0f);

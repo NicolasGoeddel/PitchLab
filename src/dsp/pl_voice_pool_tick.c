@@ -54,6 +54,7 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
             vo->releaseAgeMs  = 0.0f;
             vo->releaseSamples = 0;
             vo->envPreRelStage = PL_ENV_LEGACY;
+            pl_vp_clear_voice_identity(vo);
         }
     } else {
         /* Audit Paket D (D1): ohne harte Obergrenze (MIDI Poly/Scale/Chord/
@@ -84,6 +85,7 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
                     vo->releaseAgeMs = 0.0f;
                     vo->releaseSamples = 0;
                     vo->envPreRelStage = PL_ENV_LEGACY;
+                    pl_vp_clear_voice_identity(vo);
                 } else {
                     vo->releaseAgeMs = 0.0f;
                     vo->releaseSamples = 0;
@@ -185,6 +187,7 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
                     vo->envPreRelStage = PL_ENV_LEGACY;
                     vo->isHeldVoice = 0;
                     vo->pendingIsHeldVoice = 0;
+                    pl_vp_clear_voice_identity(vo);
                 }
                 break;
             case PL_VOICE_STEALING:
@@ -198,6 +201,14 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
                         vo->glideCurMidi = vo->pendingGlideCurMidi;
                         vo->glideCurFactor = vo->pendingStartFactor;
                         vo->velocity = vo->pendingVelocity;
+                        /* WP-87b: per-voice identity & tuning des Wartenden. */
+                        vo->voiceChannel = vo->pendingVoiceChannel;
+                        vo->voiceNoteId = vo->pendingVoiceNoteId;
+                        vo->exprTuneTarget = vo->pendingExprTune;
+                        vo->exprTuneCur = vo->pendingExprTune;
+                        vo->pendingVoiceChannel = 0;
+                        vo->pendingVoiceNoteId = 0;
+                        vo->pendingExprTune = 0.0f;
                         /* WP-100: Clone-Metadaten des Wartenden uebernehmen. */
                         vo->isClone = vo->pendingIsClone;
                         vo->unisonRank = vo->pendingUnisonRank;
@@ -242,6 +253,7 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
                         vo->activeAgeMs = 0.0f;
                         vo->releaseAgeMs = 0.0f;
                         vo->releaseSamples = 0;
+                        pl_vp_clear_voice_identity(vo);
                     }
                 }
                 break;

@@ -309,7 +309,8 @@ static int render_run(int scenario, const float* input, int blockSize,
          * das folgende Segment als Blockwert uebernommen. */
         while (segStart < blockEnd) {
             long next = blockEnd;
-            PL_MidiInEvent evs[8];
+            PL_MidiInEvent evs[8] = {0};
+
             PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
             PL_ParamBlock bb;
             const float* pin[1];

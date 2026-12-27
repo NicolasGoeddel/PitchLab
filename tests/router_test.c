@@ -232,7 +232,8 @@ static R3Result r_render(int src)
 
     while (pos < PL_R_N) {
         int len = PL_R_N - pos;
-        PL_MidiInEvent ev[2];
+        PL_MidiInEvent ev[2] = {0};
+
         PL_MidiOutEvent oe[PL_INSTANCE_MAX_OUT_EVENTS];
         PL_ParamBlock bb = base;
         const float* pin[2];

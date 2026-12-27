@@ -748,6 +748,90 @@ void pl_poly_swap_all_notes_off(PL_PolySwap* s)
     pl_ps_diag_publish(s);
 }
 
+int pl_poly_swap_note_on_expr(PL_PolySwap* s, int note, int velocity, int channel, int32_t noteId,
+                              float initTuneSemis)
+{
+    PL_PolyEngine* a;
+    int v;
+    if (s == NULL) return -1;
+    a = PL_POLY_ACTIVE_LOAD(s);
+    if (channel == 0 && noteId == 0 && initTuneSemis == 0.0f) {
+        if (a != NULL) pl_ps_sync_params(s, a, &s->activeSeenGen, 0);
+        v = (a != NULL) ? pl_poly_engine_note_on(a, note, velocity) : -1;
+        if (v >= 0 && v < PL_MAX_VOICES) {
+            atomic_store_explicit(&s->voiceNote[v], note, memory_order_relaxed);
+            atomic_store_explicit(&s->voiceVelocity[v], velocity, memory_order_relaxed);
+        }
+        pl_ps_diag_publish(s);
+        return v;
+    }
+    if (a == NULL) return -1;
+    pl_ps_sync_params(s, a, &s->activeSeenGen, 0);
+    v = pl_poly_engine_note_on_expr(a, note, velocity, channel, noteId, initTuneSemis);
+    if (s->fading != NULL)
+        pl_poly_engine_note_on_expr(s->fading, note, velocity, channel, noteId, initTuneSemis);
+    if (v >= 0 && v < PL_MAX_VOICES) {
+        atomic_store_explicit(&s->voiceNote[v], note, memory_order_relaxed);
+        atomic_store_explicit(&s->voiceVelocity[v], velocity, memory_order_relaxed);
+    }
+    pl_ps_diag_publish(s);
+    return v;
+}
+
+void pl_poly_swap_note_off_expr(PL_PolySwap* s, int note, int channel, int32_t noteId)
+{
+    PL_PolyEngine* a;
+    if (s == NULL) return;
+    if (channel == 0 && noteId == 0) {
+        pl_poly_swap_note_off(s, note);
+        return;
+    }
+    a = PL_POLY_ACTIVE_LOAD(s);
+    if (a != NULL) {
+        pl_ps_sync_params(s, a, &s->activeSeenGen, 0);
+        pl_poly_engine_note_off_expr(a, note, channel, noteId);
+    }
+    if (s->fading != NULL) pl_poly_engine_note_off_expr(s->fading, note, channel, noteId);
+    if (noteId > 0) {
+        int v;
+        for (v = 0; v < PL_MAX_VOICES; v++) {
+            if (atomic_load_explicit(&s->voiceNote[v], memory_order_relaxed) == note) {
+                atomic_store_explicit(&s->voiceNote[v], -1, memory_order_relaxed);
+                atomic_store_explicit(&s->voiceVelocity[v], 127, memory_order_relaxed);
+            }
+        }
+    }
+    pl_ps_diag_publish(s);
+}
+
+void pl_poly_swap_set_voice_tuning_expr(PL_PolySwap* s, int note, int channel, int32_t noteId,
+                                        float tuneSemis, int snapNow)
+{
+    PL_PolyEngine* a;
+    if (s == NULL) return;
+    a = PL_POLY_ACTIVE_LOAD(s);
+    if (a != NULL) {
+        pl_ps_sync_params(s, a, &s->activeSeenGen, 0);
+        pl_poly_engine_set_voice_tuning_expr(a, note, channel, noteId, tuneSemis, snapNow);
+    }
+    if (s->fading != NULL)
+        pl_poly_engine_set_voice_tuning_expr(s->fading, note, channel, noteId, tuneSemis, snapNow);
+}
+
+void pl_poly_swap_set_voice_pressure_expr(PL_PolySwap* s, int note, int channel, int32_t noteId,
+                                          float pressure01)
+{
+    PL_PolyEngine* a;
+    if (s == NULL) return;
+    a = PL_POLY_ACTIVE_LOAD(s);
+    if (a != NULL) {
+        pl_ps_sync_params(s, a, &s->activeSeenGen, 0);
+        pl_poly_engine_set_voice_pressure_expr(a, note, channel, noteId, pressure01);
+    }
+    if (s->fading != NULL)
+        pl_poly_engine_set_voice_pressure_expr(s->fading, note, channel, noteId, pressure01);
+}
+
 void pl_poly_swap_hold_note(PL_PolySwap* s, int note)
 {
     PL_PolyEngine* a;

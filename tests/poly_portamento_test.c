@@ -1282,7 +1282,8 @@ static int pp14_run(int portamento, int offBlocks, float* fBefore,
 {
     PL_Instance* s;
     PL_ParamBlock b;
-    PL_MidiInEvent onC[3], offC[3], onF[3];
+    PL_MidiInEvent onC[3] = {0}, offC[3] = {0}, onF[3] = {0};
+
     PL_UiState ui;
     float in[PP14_BLK], o0[PP14_BLK], o1[PP14_BLK];
     const float* ip[2];

@@ -411,7 +411,8 @@ static void inst_block(PL_Instance* s, const PL_ParamBlock* b,
 
 static PL_MidiInEvent mk_midi(int type, int note, int vel, int value)
 {
-    PL_MidiInEvent e;
+    PL_MidiInEvent e = {0};
+
     memset(&e, 0, sizeof(e));
     e.type = type;
     e.channel = 1;
@@ -453,7 +454,8 @@ static void f5_run(PL_Instance* s, PL_ParamBlock* b, int source, int down,
                    double* phase)
 {
     float inbuf[1024], outbuf[1024];
-    PL_MidiInEvent ev;
+    PL_MidiInEvent ev = {0};
+
     int hasEv = 0;
     int bi;
 
@@ -1352,7 +1354,8 @@ static void test_f10_waveform_and_stress(void)
             pl_rt_guard_reset();
             pl_rt_guard_enter("instance freeze stress");
             for (bi = 0; bi < nblocks; ++bi) {
-                PL_MidiInEvent evs[10];
+                PL_MidiInEvent evs[10] = {0};
+
                 int nev = 0;
                 gen_sine(in, block, sr, 220.0, 0.4f, &phase);
                 if ((bi % 13) == 0 && block > 0) in[0] = NAN;
@@ -1434,7 +1437,8 @@ static void test_f11_live_in_silence_fallback(void)
     PL_ParamBlock b;
     PL_Instance* s;
     PL_UiState ui;
-    PL_MidiInEvent onC[3];
+    PL_MidiInEvent onC[3] = {0};
+
     double phase = 0.0;
     float inbuf[256], outbuf[256];
     int ok = 1, bi, k;
@@ -1736,7 +1740,8 @@ static void test_f13_chord_adsr(void)
         PL_ParamBlock b;
         PL_Instance* s;
         PL_UiState ui;
-        PL_MidiInEvent onC[3], offC[3];
+        PL_MidiInEvent onC[3] = {0}, offC[3] = {0};
+
         double phase = 0.0;
         float inbuf[256], outbuf[256];
         int bi, k;
@@ -1808,7 +1813,8 @@ static void test_f14_chord_legato_retrigger(void)
     PL_ParamBlock b;
     PL_Instance* s;
     PL_UiState ui;
-    PL_MidiInEvent onC[3], change[4];
+    PL_MidiInEvent onC[3] = {0}, change[4] = {0};
+
     double phase = 0.0;
     float inbuf[256], outbuf[256];
     int bi, k, ok = 1;

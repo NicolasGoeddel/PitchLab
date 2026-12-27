@@ -44,7 +44,8 @@ int main(void)
     unsigned char stateBuf[16384];
     size_t stateLen;
     PL_StateResult sr;
-    PL_MidiInEvent ev[3];
+    PL_MidiInEvent ev[3] = {0};
+
     PL_MidiOutEvent outEv[16];
     int nOutEv = 0;
     int b, i;

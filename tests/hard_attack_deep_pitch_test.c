@@ -889,7 +889,8 @@ static int render_chord_instance(const float* in, float* out, int n,
 {
     PL_Instance* inst = pl_instance_create();
     PL_ParamBlock pb;
-    PL_MidiInEvent ons[3];
+    PL_MidiInEvent ons[3] = {0};
+
     int blk = 0, i;
     float* outCh = out;
     const int nBlocks = n / HA_BLK;

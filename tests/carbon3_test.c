@@ -559,7 +559,8 @@ static double run_bend_ramp_test(int srcMode, int blk, float* outCapture, int ca
     while (pos + blk <= totalLen) {
         const float* inP[1] = {in + pos};
         float* outP[1] = {out + pos};
-        PL_MidiInEvent evs[16];
+        PL_MidiInEvent evs[16] = {0};
+
         int nEv = 0;
 
         if (pos == 0 && srcMode == PL_SRC_MIDI_POLY) {
@@ -664,7 +665,7 @@ static void test_c34_subblock_bend(void)
         while (pos + blk <= totalLen) {
             const float* inP[1] = {in + pos};
             float* outP[1] = {out + pos};
-            PL_MidiInEvent ev = {0, 0, 1, 0, 0, 0};
+            PL_MidiInEvent ev = {0, 0, 1, 0, 0, 0, 0, 0.0f};
             int nEv = 0;
             if (pos == warmLen) {
                 ev.sampleOffset = 0;
@@ -712,7 +713,7 @@ static void test_c34_subblock_bend(void)
             const float* inP[1] = {in + pos};
             float* oA[1] = {outA + pos};
             float* oB[1] = {outB + pos};
-            PL_MidiInEvent ev = {0, PL_MIDIIN_PITCH_BEND, 1, 0, 0, 8192};
+            PL_MidiInEvent ev = {0, PL_MIDIIN_PITCH_BEND, 1, 0, 0, 8192, 0, 0.0f};
             pl_instance_process(a, inP, oA, 1, 1, blk, NULL, 0, NULL, 0, NULL);
             pl_instance_process(b, inP, oB, 1, 1, blk, &ev, 1, NULL, 0, NULL);
             pos += blk;

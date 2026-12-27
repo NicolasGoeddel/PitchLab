@@ -9,6 +9,7 @@
 #define PL_MIDI_TYPES_H_INCLUDED
 
 #include <math.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -55,7 +56,12 @@ typedef enum {
     PL_MIDIIN_CHANNEL_PRESSURE = 7,   /* Channel Aftertouch: value = 0..127 */
     PL_MIDIIN_POLY_AFTERTOUCH  = 8,   /* Poly Key Pressure: note/value 0..127 */
     /* Generischer Control Change 0..119 (note = CC-Nummer, value = CC-Wert). */
-    PL_MIDIIN_CC               = 9
+    PL_MIDIIN_CC = 9,
+    /* WP-87b: Per-voice native expressions & choke (CLAP / MPE). */
+    PL_MIDIIN_NOTE_TUNING = 10, /* exprValue = semitones (exact float) */
+    PL_MIDIIN_NOTE_PRESSURE = 11, /* exprValue = 0..1 per-voice pressure */
+    PL_MIDIIN_NOTE_BRIGHTNESS = 12, /* exprValue = 0..1 (neutral in WP-87b) */
+    PL_MIDIIN_NOTE_CHOKE = 13 /* immediate per-voice release */
 } PL_MidiInType;
 
 typedef struct {
@@ -65,6 +71,12 @@ typedef struct {
     int note;          /* 0..127 bei Note-On/Off */
     int velocity;      /* Note-On */
     int value;         /* Pitch-Bend 0..16383 bzw. CC-Wert 0..127 */
+    /* WP-87b: appended at end so C zero-init `{}` stays 100 % compatible.
+     *   noteId    : 0 = legacy/none, >0 = unique note token (CLAP note_id + 1).
+     *   exprValue : exact float value for PL_MIDIIN_NOTE_TUNING (semitones)
+     *               or PL_MIDIIN_NOTE_PRESSURE / BRIGHTNESS (0..1). */
+    int32_t noteId;
+    float exprValue;
 } PL_MidiInEvent;
 
 /* Analyse-Transport eines Audio-Blocks (WP-40).

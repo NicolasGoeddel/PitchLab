@@ -61,6 +61,8 @@ static bool translateMidiIn(const MidiEvent& me, PL_MidiInEvent& out, int offset
     out.note         = 0;
     out.velocity     = 0;
     out.value        = 0;
+    out.noteId = 0;
+    out.exprValue = 0.0f;
 
     switch (status & 0xF0)
     {
@@ -198,7 +200,7 @@ static void buildMidiOut(const PL_MidiEvent& e, MidiEvent& me, uint32_t frame)
 // ---------------------------------------------------------------------------
 
 PitchLabDpfPlugin::PitchLabDpfPlugin()
-    : Plugin(PL_PARAM_COUNT, 0, 9) // 105 parameters, 0 programs, 9 states
+    : Plugin(PL_PARAM_COUNT, 0, 9) // PL_PARAM_COUNT parameters, 0 programs, 9 states
 {
     instance = pl_instance_create();
 
@@ -265,6 +267,21 @@ void PitchLabDpfPlugin::setClapNativePolyExpr(bool enable) noexcept
 bool PitchLabDpfPlugin::clapNativePolyExpr() const noexcept
 {
     return clapNativePolyExpr_.load(std::memory_order_acquire);
+}
+
+void PitchLabDpfPlugin::setClapBlockInEvents(const PL_MidiInEvent* evs, uint32_t count,
+                                             uint32_t dropped) noexcept
+{
+    clapInEvents_ = evs;
+    clapInCount_ = count;
+    clapInDropped_ = dropped;
+}
+
+void PitchLabDpfPlugin::clearClapBlockInEvents() noexcept
+{
+    clapInEvents_ = nullptr;
+    clapInCount_ = 0u;
+    clapInDropped_ = 0u;
 }
 
 std::string PitchLabDpfPlugin::uiActivePreset() const
@@ -829,22 +846,22 @@ void PitchLabDpfPlugin::processCore(const float* const* inputs, float* const* ou
         const bool last = (pos + n >= frames);
 
         /* Audit D2: collect all events of this slice into the preallocated
-         * 256-slot staging buffer and pass them unchanged to the core. The
-         * core then performs its own >64 priority selection, PL_EVENT_MIDI_IN
-         * accounting and overflow panic. Events beyond 256 are prioritised
-         * (Note-On/Off, All-Notes-Off, Sustain first) and counted via the
-         * core's dropped counter; evIdx always advances through the slice. */
+         * 512-slot staging buffer and pass them unchanged to the core. The
+         * core then performs its own priority selection, PL_EVENT_MIDI_IN
+         * accounting and overflow panic. WP-87b: when native CLAP input was
+         * supplied by the bridge, slice that buffer instead of midiEvents. */
+        const bool usingClap = (clapInEvents_ != nullptr);
         const int stagingCap = static_cast<int>(midiInStaging_.size());
         int nIn = 0;
         int stagingDropped = 0;
 
         uint32_t sliceEnd = evIdx;
-        while (sliceEnd < midiEventCount)
-        {
-            const MidiEvent& me = midiEvents[sliceEnd];
-            if (me.frame >= pos + n && !last)
-                break;
-            ++sliceEnd;
+        if (!usingClap) {
+            while (sliceEnd < midiEventCount) {
+                const MidiEvent& me = midiEvents[sliceEnd];
+                if (me.frame >= pos + n && !last) break;
+                ++sliceEnd;
+            }
         }
 
         auto pushStaged = [&](const PL_MidiInEvent& ev) {
@@ -862,13 +879,12 @@ void PitchLabDpfPlugin::processCore(const float* const* inputs, float* const* ou
             return translateMidiIn(me, ev, offset);
         };
         auto isPriority = [](int type) -> bool {
-            return type == PL_MIDIIN_NOTE_ON || type == PL_MIDIIN_NOTE_OFF
-                || type == PL_MIDIIN_ALL_NOTES_OFF
-                || type == PL_MIDIIN_SUSTAIN;
+            return type == PL_MIDIIN_NOTE_ON || type == PL_MIDIIN_NOTE_OFF ||
+                   type == PL_MIDIIN_ALL_NOTES_OFF || type == PL_MIDIIN_SUSTAIN ||
+                   type == PL_MIDIIN_NOTE_CHOKE || type == PL_MIDIIN_CC;
         };
-
-        if (pos == 0)
-        {
+        auto pushPreview = [&]() {
+            if (pos != 0) return;
             for (uint32_t pi = 0; pi < previewCount; ++pi)
             {
                 PL_MidiInEvent ev {};
@@ -881,34 +897,72 @@ void PitchLabDpfPlugin::processCore(const float* const* inputs, float* const* ou
                 ev.value        = 0;
                 pushStaged(ev);
             }
-        }
+        };
 
-        if (previewCount + (sliceEnd - evIdx)
-            <= static_cast<uint32_t>(stagingCap))
-        {
-            for (uint32_t ei = evIdx; ei < sliceEnd; ++ei)
-            {
-                PL_MidiInEvent ev;
-                if (translateAt(ei, ev))
+        if (usingClap) {
+            if (pos == 0 && clapInDropped_ > 0u)
+                pl_instance_note_midi_in_dropped(instance,
+                                                 static_cast<unsigned long long>(clapInDropped_));
+            int sliceClapCount = 0;
+            for (uint32_t ci = 0u; ci < clapInCount_; ++ci) {
+                int so = clapInEvents_[ci].sampleOffset;
+                if (so < 0) so = 0;
+                if (so >= static_cast<int>(frames)) so = static_cast<int>(frames) - 1;
+                if (so >= static_cast<int>(pos) && (so < static_cast<int>(pos + n) || last))
+                    ++sliceClapCount;
+            }
+            auto pushClap = [&](int mode) {
+                for (uint32_t ci = 0u; ci < clapInCount_; ++ci) {
+                    const PL_MidiInEvent& ce = clapInEvents_[ci];
+                    int so = ce.sampleOffset;
+                    int offset;
+                    if (so < 0) so = 0;
+                    if (so >= static_cast<int>(frames)) so = static_cast<int>(frames) - 1;
+                    if (so < static_cast<int>(pos) || (so >= static_cast<int>(pos + n) && !last))
+                        continue;
+                    offset = so - static_cast<int>(pos);
+                    if (offset < 0) offset = 0;
+                    if (offset >= static_cast<int>(n)) offset = static_cast<int>(n) - 1;
+                    if (mode == 1 && !isPriority(ce.type)) continue;
+                    if (mode == 2 && isPriority(ce.type)) continue;
+                    PL_MidiInEvent ev = ce;
+                    ev.sampleOffset = offset;
                     pushStaged(ev);
+                }
+            };
+            pushPreview();
+            if (previewCount + static_cast<uint32_t>(sliceClapCount) <=
+                static_cast<uint32_t>(stagingCap))
+            {
+                pushClap(0);
+            }
+            else {
+                pushClap(1);
+                pushClap(2);
             }
         }
         else
         {
-            for (uint32_t ei = evIdx; ei < sliceEnd; ++ei)
-            {
-                PL_MidiInEvent ev;
-                if (translateAt(ei, ev) && isPriority(ev.type))
-                    pushStaged(ev);
+            pushPreview();
+
+            if (previewCount + (sliceEnd - evIdx) <= static_cast<uint32_t>(stagingCap)) {
+                for (uint32_t ei = evIdx; ei < sliceEnd; ++ei) {
+                    PL_MidiInEvent ev;
+                    if (translateAt(ei, ev)) pushStaged(ev);
+                }
             }
-            for (uint32_t ei = evIdx; ei < sliceEnd; ++ei)
-            {
-                PL_MidiInEvent ev;
-                if (translateAt(ei, ev) && !isPriority(ev.type))
-                    pushStaged(ev);
+            else {
+                for (uint32_t ei = evIdx; ei < sliceEnd; ++ei) {
+                    PL_MidiInEvent ev;
+                    if (translateAt(ei, ev) && isPriority(ev.type)) pushStaged(ev);
+                }
+                for (uint32_t ei = evIdx; ei < sliceEnd; ++ei) {
+                    PL_MidiInEvent ev;
+                    if (translateAt(ei, ev) && !isPriority(ev.type)) pushStaged(ev);
+                }
             }
+            evIdx = sliceEnd;
         }
-        evIdx = sliceEnd;
 
         if (stagingDropped > 0)
             pl_instance_note_midi_in_dropped(
@@ -970,6 +1024,8 @@ void PitchLabDpfPlugin::processCore(const float* const* inputs, float* const* ou
 
         pos += n;
     }
+
+    if (clapInEvents_ != nullptr) clearClapBlockInEvents();
 
     if (recordViz) bridge.publishLevels(peakIn, peakOutL, peakOutR);
 }
@@ -1110,6 +1166,26 @@ void PitchLabDpfPlugin::testRunAt(const float* const* inputs, float* const* outp
     }
 
     processCore(inputs, outputs, frames, midiEvents, midiEventCount, &testSink, &ctx, offlineNow);
+    if (midiOutCount != nullptr) *midiOutCount = ctx.count;
+
+    if (instance != nullptr) {
+        const uint32_t lat = static_cast<uint32_t>(pl_instance_latency(instance));
+        uiLatency_.store(lat, std::memory_order_relaxed);
+        if (lat != reportedLatency.load(std::memory_order_relaxed)) {
+            reportedLatency.store(lat, std::memory_order_relaxed);
+            setLatency(lat);
+        }
+    }
+}
+
+void PitchLabDpfPlugin::testRunClapIn(const float* const* inputs, float* const* outputs,
+                                      uint32_t frames, const PL_MidiInEvent* clapIn,
+                                      uint32_t clapInCount, MidiEvent* midiOut, uint32_t maxMidiOut,
+                                      uint32_t* midiOutCount)
+{
+    TestSinkCtx ctx{midiOut, maxMidiOut, 0u};
+    setClapBlockInEvents(clapIn, clapInCount, 0u);
+    processCore(inputs, outputs, frames, nullptr, 0u, &testSink, &ctx, false);
     if (midiOutCount != nullptr) *midiOutCount = ctx.count;
 
     if (instance != nullptr) {

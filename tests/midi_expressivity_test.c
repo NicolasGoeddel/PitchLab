@@ -109,7 +109,8 @@ static uint32_t hash_buf(const float* x, int n, uint32_t h)
 
 static PL_MidiInEvent mk_ev(int type, int note, int vel, int val, int off)
 {
-    PL_MidiInEvent e;
+    PL_MidiInEvent e = {0};
+
     e.sampleOffset = off;
     e.type = type;
     e.channel = 1;
@@ -147,7 +148,8 @@ static void test_m1_16_voices(void)
 {
     PL_ParamBlock b;
     PL_Instance* inst = pl_instance_create();
-    PL_MidiInEvent ev[16];
+    PL_MidiInEvent ev[16] = {0};
+
     PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
     PL_UiState ui;
     PL_InstanceAnalysisStats st0, st1;
@@ -403,7 +405,8 @@ static void test_m3_mod_wheel_vibrato(void)
         for (run = 0; run < 2; ++run) {
             PL_ParamBlock b;
             PL_Instance* inst = pl_instance_create();
-            PL_MidiInEvent evs[2];
+            PL_MidiInEvent evs[2] = {0};
+
             PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
             float inL[ME_BLK], outL[ME_BLK];
             const float* pin[1] = { inL };
@@ -500,7 +503,8 @@ static void test_m4_aftertouch(void)
         for (run = 0; run < 2; ++run) {
             PL_ParamBlock b;
             PL_Instance* inst = pl_instance_create();
-            PL_MidiInEvent evs[3];
+            PL_MidiInEvent evs[3] = {0};
+
             PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
             float inL[ME_BLK], outL[ME_BLK];
             const float* pin[1] = { inL };
@@ -575,12 +579,14 @@ static void test_m4_aftertouch(void)
          * Beide liegen nahe Faktor 1.0, sodass keine Vocoder-Oktav-Schwebung
          * die Pegelmessung verfaelscht. */
         {
-            PL_MidiInEvent evs[2];
+            PL_MidiInEvent evs[2] = {0};
+
             evs[0] = mk_ev(PL_MIDIIN_NOTE_ON, 69, 64, 0, 0);
             evs[1] = mk_ev(PL_MIDIIN_NOTE_ON, 70, 64, 0, 0);
             pl_rt_guard_reset();
             for (blk = 0; blk < 300; ++blk) {
-                PL_MidiInEvent ev;
+                PL_MidiInEvent ev = {0};
+
                 int nev = 0;
                 int i;
                 gen_sine(inL, ME_BLK, 440.0, 0.25f, &ph);
@@ -685,7 +691,8 @@ static double measure_mode_pitch_factor(int pitchSource, int pitchWheelRange,
 {
     PL_ParamBlock b;
     PL_Instance* inst = pl_instance_create();
-    PL_MidiInEvent evs[2];
+    PL_MidiInEvent evs[2] = {0};
+
     PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
     float inL[ME_BLK], inR[ME_BLK], outL[ME_BLK], outR[ME_BLK];
     const float* pin[2] = { inL, inR };
@@ -818,7 +825,8 @@ static void test_m6_rt_guard_stress(void)
 
     pl_rt_guard_reset();
     for (blk = 0; blk < 120; ++blk) {
-        PL_MidiInEvent evs[24];
+        PL_MidiInEvent evs[24] = {0};
+
         int nev = 0;
         gen_sine(inL, ME_BLK, 220.0, 0.3f, &ph);
         memcpy(inR, inL, sizeof(inL));
@@ -911,7 +919,8 @@ static void test_m_cc1_persistence(void)
         pl_instance_prepare(inst, (double)ME_SR, ME_BLK, 1, 1, &b);
 
         for (pos = 0; pos + ME_BLK <= nTotal; pos += ME_BLK) {
-            PL_MidiInEvent evs[2];
+            PL_MidiInEvent evs[2] = {0};
+
             int nev = 0;
             const float* pin[1] = { in + pos };
             float* pout[1] = { out + pos };
@@ -957,7 +966,8 @@ static void test_m_cc1_persistence(void)
         pl_instance_prepare(inst, (double)ME_SR, ME_BLK, 1, 1, &b);
 
         for (pos = 0; pos + ME_BLK <= nTotal; pos += ME_BLK) {
-            PL_MidiInEvent evs[2];
+            PL_MidiInEvent evs[2] = {0};
+
             int nev = 0;
             int blk = pos / ME_BLK;
             const float* pin[1] = { in + pos };
@@ -1349,7 +1359,8 @@ static void test_unif4_rt_and_safety(void)
         pl_instance_prepare(inst, (double)ME_SR, ME_BLK, 2, 2, &b);
         pl_rt_guard_reset();
         for (blk = 0; blk < 96; ++blk) {
-            PL_MidiInEvent evs[1];
+            PL_MidiInEvent evs[1] = {0};
+
             int nev = 0;
             if (blk % 8 == 0) {
                 b.value[PL_PARAM_PITCH_SOURCE] =
@@ -1410,7 +1421,8 @@ static void test_unif5_ui_telemetry_pitch_factor_sync(void)
 {
     PL_Instance* inst = pl_instance_create();
     PL_ParamBlock b;
-    PL_MidiInEvent ev[3];
+    PL_MidiInEvent ev[3] = {0};
+
     PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
     PL_UiState ui;
     float inL[ME_BLK], inR[ME_BLK], outL[ME_BLK], outR[ME_BLK];

@@ -151,7 +151,8 @@ static void run_instance_mono(PL_Instance* inst, PL_ParamBlock* pb, const float*
         float* out[2] = {out0 + pos, out1 ? (out1 + pos) : NULL};
         PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
         int nOev = 0;
-        PL_MidiInEvent bev[16];
+        PL_MidiInEvent bev[16] = {0};
+
         int nBev = 0;
         int e;
         PL_UiState ui;
@@ -301,7 +302,8 @@ static void test_p1_midi_mono_unison_toggle(void)
         float* out[2] = {out0 + pos, out1 + pos};
         PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
         int nOev = 0;
-        PL_MidiInEvent ev;
+        PL_MidiInEvent ev = {0};
+
         int nEv = 0;
 
         memset(&ev, 0, sizeof(ev));
@@ -380,7 +382,8 @@ static void test_p1_poly_preserves_allpass(void)
     for (pi = 0; pi < 3; ++pi) {
         PL_ParamBlock pb;
         PL_Instance* inst = pl_instance_create();
-        PL_MidiInEvent ev;
+        PL_MidiInEvent ev = {0};
+
         int pos = 0;
 
         init_default_params(&pb);

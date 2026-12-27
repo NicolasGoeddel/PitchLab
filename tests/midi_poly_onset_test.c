@@ -160,7 +160,8 @@ static int render_scenario(const float* in, int N, const MoScenario* sc,
 
     for (pos = 0; pos < N; pos += MO_BLOCK) {
         int len = (N - pos < MO_BLOCK) ? (N - pos) : MO_BLOCK;
-        PL_MidiInEvent ev[8];
+        PL_MidiInEvent ev[8] = {0};
+
         int nEv = 0;
         for (ni = 0; ni < sc->nNotes; ++ni) {
             if (sc->on[ni] >= pos && sc->on[ni] < pos + len) {
@@ -483,7 +484,8 @@ static void test_mo5_legato(void)
      * Takeover auf der laufenden Stimme (kein Nachpriming, keine Blende). */
     for (pos = 0; pos < N; pos += MO_BLOCK) {
         int len = (N - pos < MO_BLOCK) ? (N - pos) : MO_BLOCK;
-        PL_MidiInEvent ev[2];
+        PL_MidiInEvent ev[2] = {0};
+
         int nEv = 0;
         if (24000 >= pos && 24000 < pos + len) {
             ev[nEv].type = PL_MIDIIN_NOTE_ON;
@@ -598,7 +600,8 @@ static int mo5_rt_motor(int motor)
     pl_rt_guard_reset();
     for (pos = 0; pos < N; pos += MO_BLOCK) {
         int len = (N - pos < MO_BLOCK) ? (N - pos) : MO_BLOCK;
-        PL_MidiInEvent ev[8];
+        PL_MidiInEvent ev[8] = {0};
+
         int nEv = 0;
         for (ni = 0; ni < 4; ++ni) {
             if (on[ni] >= pos && on[ni] < pos + len) {

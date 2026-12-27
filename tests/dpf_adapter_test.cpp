@@ -7,14 +7,33 @@
  */
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <complex>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 #include <thread>
 #include <vector>
+
+#if defined(__unix__) || defined(__APPLE__)
+#include <dlfcn.h>
+#define PL_TEST_HAVE_DLOPEN 1
+#else
+#define PL_TEST_HAVE_DLOPEN 0
+#endif
+
+#include "clap/audio-buffer.h"
+#include "clap/entry.h"
+#include "clap/events.h"
+#include "clap/ext/audio-ports.h"
+#include "clap/ext/note-ports.h"
+#include "clap/ext/params.h"
+#include "clap/host.h"
+#include "clap/plugin-factory.h"
+#include "clap/process.h"
 
 #include "DpfClapNoteExprTranslator.hpp"
 #include "DpfX11ResizeHelper.hpp"
@@ -23,6 +42,7 @@
 #include "pl_fft.h"
 #include "pl_harmony.h"
 #include "pl_lpc.h"
+#include "pl_midi_types.h"
 #include "pl_params.h"
 #include "pl_rt_guard.h"
 #include "pl_voice_pool.h"
@@ -87,8 +107,8 @@ void testDpf1Parameters()
 
     PitchLabDpfPlugin plugin;
 
-    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 105,
-          "PL_PARAM_COUNT == 105 == pl_params_count()");
+    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 106,
+          "PL_PARAM_COUNT == 106 == pl_params_count()");
 
     bool allOk = true;
     for (int i = 0; i < PL_PARAM_COUNT; ++i)
@@ -143,7 +163,7 @@ void testDpf1Parameters()
             if (static_cast<int>(p.enumValues.count) != 0) allOk = false;
         }
     }
-    check(allOk, "alle 105 Parameter: symbol/name/min/max/def/hints/enumValues");
+    check(allOk, "alle 106 Parameter: symbol/name/min/max/def/hints/enumValues");
 
     /* WP-116: harmonySlot9..16 roundtrip cleanly (non-contiguous enum gap!). */
     {
@@ -1877,7 +1897,7 @@ void testDpf12MetadataAndUiState()
           "uiPitchZoom 99 -> 5 geklemmt (Full)");
 
     /* The parameter contract is appended only at the very end (WP-88 ..). */
-    check(PL_PARAM_COUNT == 105, "PL_PARAM_COUNT ist 105 (WP-87a)");
+    check(PL_PARAM_COUNT == 106, "PL_PARAM_COUNT ist 106 (WP-87b)");
 }
 
 // ---------------------------------------------------------------------------
@@ -2434,7 +2454,7 @@ void testDpf16ThreadStress()
 
 void testDpf17MidiOverflow()
 {
-    std::printf("DPF17 - MIDI-In Overflow (>64 Events, Note-Off-Prioritaet)\n");
+    std::printf("DPF17 - MIDI-In Overflow (>256 Events, Note-Off-Prioritaet)\n");
 
     PitchLabDpfPlugin plugin;
     plugin.testPrepare(48000.0, kBlock);
@@ -2485,21 +2505,23 @@ void testDpf17MidiOverflow()
               "DPF17a: 10 Noten klingen vor dem Overflow");
     }
 
-    /* 96 events in one slice: 86 Pitch-Bends + 10 Note-Offs. */
-    MidiEvent ev[96];
-    std::memset(ev, 0, sizeof(ev));
-    for (int i = 0; i < 86; ++i)
-    {
-        ev[i].frame = static_cast<uint32_t>((i * 2) % static_cast<int>(kBlock));
-        ev[i].size = 3;
-        ev[i].dataExt = nullptr;
-        ev[i].data[0] = 0xE0;
-        ev[i].data[1] = 0x00;
-        ev[i].data[2] = 0x40;
+    /* PL_INSTANCE_MAX_IN_EVENTS + 44 events in one slice: 290 Pitch-Bends +
+     * 10 Note-Offs, so the core's 256-event input filter must prioritise the
+     * Note-Offs. */
+    constexpr int kOverflowEvents = PL_INSTANCE_MAX_IN_EVENTS + 44;
+    std::vector<MidiEvent> ev(static_cast<size_t>(kOverflowEvents));
+    for (int i = 0; i < kOverflowEvents - 10; ++i) {
+        ev[static_cast<size_t>(i)].frame =
+            static_cast<uint32_t>((i * 2) % static_cast<int>(kBlock));
+        ev[static_cast<size_t>(i)].size = 3;
+        ev[static_cast<size_t>(i)].dataExt = nullptr;
+        ev[static_cast<size_t>(i)].data[0] = 0xE0;
+        ev[static_cast<size_t>(i)].data[1] = 0x00;
+        ev[static_cast<size_t>(i)].data[2] = 0x40;
     }
     for (int j = 0; j < 10; ++j)
     {
-        MidiEvent& e = ev[86 + j];
+        MidiEvent& e = ev[static_cast<size_t>(kOverflowEvents - 10 + j)];
         e.frame = static_cast<uint32_t>((j * 10) % static_cast<int>(kBlock));
         e.size = 3;
         e.dataExt = nullptr;
@@ -2508,7 +2530,8 @@ void testDpf17MidiOverflow()
         e.data[2] = 0;
     }
     fillInput();
-    plugin.testRun(ip, op, kBlock, ev, 96, nullptr, 0, &nOut);
+    plugin.testRun(ip, op, kBlock, ev.data(), static_cast<uint32_t>(kOverflowEvents), nullptr, 0,
+                   &nOut);
 
     PL_Instance* const inst = plugin.telemetry().instance();
     const unsigned long long dropped = (inst != nullptr)
@@ -3385,11 +3408,792 @@ void testDpf23ClapNoteExpr()
     }
 }
 
+// ---------------------------------------------------------------------------
+// DPF24 - WP-87b: MPE & native CLAP Note Expression input
+// ---------------------------------------------------------------------------
+
+PL_MidiInEvent dpf24ClapEv(int off, int type, int ch, int note, int vel, int val, int32_t noteId,
+                           float expr)
+{
+    PL_MidiInEvent e{};
+    e.sampleOffset = off;
+    e.type = type;
+    e.channel = ch;
+    e.note = note;
+    e.velocity = vel;
+    e.value = val;
+    e.noteId = noteId;
+    e.exprValue = expr;
+    return e;
+}
+
+void dpf24ConfigurePoly(PitchLabDpfPlugin& plugin, int maxVoices)
+{
+    plugin.testPrepare(48000.0, static_cast<uint32_t>(kBlock));
+    plugin.testSetParameter(PL_PARAM_PITCH_SOURCE, static_cast<float>(PL_SRC_MIDI_POLY));
+    plugin.testSetParameter(PL_PARAM_PITCH_REFERENCE, static_cast<float>(PL_REF_FIXED_A4));
+    plugin.testSetParameter(PL_PARAM_FIXED_REFERENCE_NOTE, 69.0f);
+    plugin.testSetParameter(PL_PARAM_A4, 440.0f);
+    plugin.testSetParameter(PL_PARAM_ENGINE_MOTOR, 3.0f);
+    plugin.testSetParameter(PL_PARAM_MAX_VOICES, static_cast<float>(maxVoices));
+    plugin.testSetParameter(PL_PARAM_DRY_WET, 100.0f);
+    plugin.testSetParameter(PL_PARAM_GLIDE_MS, 0.0f);
+    plugin.testSetParameter(PL_PARAM_MPE_IN_MODE, static_cast<float>(PL_MPE_IN_MODE_AUTO));
+    plugin.testSetParameter(PL_PARAM_AFTERTOUCH_MODE, 0.0f);
+    plugin.testSetParameter(PL_PARAM_VELOCITY_DEPTH, 0.0f);
+    settle(plugin, 96);
+}
+
+double dpf24ExpectedFactor(int note, double semis)
+{
+    return std::pow(2.0, (static_cast<double>(note) - 69.0 + semis) / 12.0);
+}
+
+double dpf24CentsErr(float got, double expected)
+{
+    if (!(got > 0.0f) || !std::isfinite(got) || !(expected > 0.0)) return 1.0e9;
+    return 1200.0 * std::log2(static_cast<double>(got) / expected);
+}
+
+uint64_t dpf24HashFloats(uint64_t h, const float* a, int n)
+{
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(a);
+    for (int i = 0; i < n * static_cast<int>(sizeof(float)); ++i) {
+        h ^= static_cast<uint64_t>(p[i]);
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+void testDpf24aClapInputTranslator()
+{
+    std::printf("DPF24a - CLAP -> PL_MidiInEvent translator\n");
+
+    bool okNotes = true;
+    bool okExpr = true;
+    bool okMidi = true;
+    bool okPass = true;
+    PL_MidiInEvent out{};
+    bool produced = false;
+
+    {
+        clap_event_note_t e{};
+        e.header.size = sizeof(e);
+        e.header.time = 17u;
+        e.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+        e.header.type = CLAP_EVENT_NOTE_ON;
+        e.note_id = 0;
+        e.port_index = 0;
+        e.channel = 2;
+        e.key = 60;
+        e.velocity = 0.5;
+        bool consumed = pldpf::translateClapEventToPlMidiIn(&e.header, out, produced);
+        okNotes = okNotes && consumed && produced && out.sampleOffset == 17 &&
+                  out.type == PL_MIDIIN_NOTE_ON && out.channel == 3 && out.note == 60 &&
+                  out.velocity == 64 && out.noteId == 1 && out.exprValue == 0.0f;
+
+        e.note_id = -1;
+        e.channel = 0;
+        e.key = 72;
+        e.velocity = 1.0;
+        e.header.time = 5u;
+        consumed = pldpf::translateClapEventToPlMidiIn(&e.header, out, produced);
+        okNotes = okNotes && consumed && produced && out.sampleOffset == 5 &&
+                  out.type == PL_MIDIIN_NOTE_ON && out.channel == 1 && out.note == 72 &&
+                  out.velocity == 127 && out.noteId == 0;
+    }
+    {
+        clap_event_note_t e{};
+        e.header.size = sizeof(e);
+        e.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+        e.header.type = CLAP_EVENT_NOTE_OFF;
+        e.header.time = 9u;
+        e.note_id = 5;
+        e.channel = 1;
+        e.key = 64;
+        bool consumed = pldpf::translateClapEventToPlMidiIn(&e.header, out, produced);
+        okNotes = okNotes && consumed && produced && out.type == PL_MIDIIN_NOTE_OFF &&
+                  out.noteId == 6 && out.channel == 2 && out.note == 64 && out.sampleOffset == 9;
+
+        e.header.type = CLAP_EVENT_NOTE_CHOKE;
+        e.note_id = -1;
+        e.channel = -1;
+        e.key = -1;
+        consumed = pldpf::translateClapEventToPlMidiIn(&e.header, out, produced);
+        okNotes = okNotes && consumed && produced && out.type == PL_MIDIIN_NOTE_CHOKE &&
+                  out.noteId == 0 && out.channel == 0 && out.note == -1;
+    }
+    check(okNotes, "DPF24a1: NOTE_ON/OFF/CHOKE note_id + channel/velocity mapping");
+
+    {
+        clap_event_note_expression_t x{};
+        x.header.size = sizeof(x);
+        x.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+        x.header.type = CLAP_EVENT_NOTE_EXPRESSION;
+        x.header.time = 3u;
+        x.expression_id = CLAP_NOTE_EXPRESSION_TUNING;
+        x.note_id = 3;
+        x.port_index = 0;
+        x.channel = 4;
+        x.key = 60;
+        x.value = 7.25;
+        bool consumed = pldpf::translateClapEventToPlMidiIn(&x.header, out, produced);
+        okExpr = okExpr && consumed && produced && out.type == PL_MIDIIN_NOTE_TUNING &&
+                 out.noteId == 4 && out.channel == 5 && out.note == 60 && out.exprValue == 7.25f &&
+                 out.sampleOffset == 3;
+
+        x.expression_id = CLAP_NOTE_EXPRESSION_PRESSURE;
+        x.note_id = -1;
+        x.channel = -1;
+        x.key = -1;
+        x.value = 1.5;
+        consumed = pldpf::translateClapEventToPlMidiIn(&x.header, out, produced);
+        okExpr = okExpr && consumed && produced && out.type == PL_MIDIIN_NOTE_PRESSURE &&
+                 out.noteId == 0 && out.channel == 0 && out.note == -1 && out.exprValue == 1.0f;
+        x.value = -0.25;
+        consumed = pldpf::translateClapEventToPlMidiIn(&x.header, out, produced);
+        okExpr = okExpr && consumed && produced && out.exprValue == 0.0f;
+
+        x.expression_id = CLAP_NOTE_EXPRESSION_BRIGHTNESS;
+        x.note_id = 0;
+        x.channel = 0;
+        x.key = 64;
+        x.value = 0.25;
+        consumed = pldpf::translateClapEventToPlMidiIn(&x.header, out, produced);
+        okExpr = okExpr && consumed && produced && out.type == PL_MIDIIN_NOTE_BRIGHTNESS &&
+                 out.noteId == 1 && out.channel == 1 && out.note == 64 && out.exprValue == 0.25f;
+
+        x.expression_id = CLAP_NOTE_EXPRESSION_VOLUME;
+        x.value = 2.0;
+        produced = true;
+        consumed = pldpf::translateClapEventToPlMidiIn(&x.header, out, produced);
+        okExpr = okExpr && consumed && !produced;
+
+        clap_event_note_t n{};
+        n.header.size = sizeof(n);
+        n.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+        n.header.type = CLAP_EVENT_NOTE_END;
+        produced = true;
+        consumed = pldpf::translateClapEventToPlMidiIn(&n.header, out, produced);
+        okExpr = okExpr && consumed && !produced;
+    }
+    check(okExpr, "DPF24a2: TUNING/PRESSURE/BRIGHTNESS mapped, VOLUME/NOTE_END ignored");
+
+    {
+        clap_event_midi_t m{};
+        m.header.size = sizeof(m);
+        m.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+        m.header.type = CLAP_EVENT_MIDI;
+        m.header.time = 11u;
+        m.port_index = 0;
+        m.data[0] = 0xB0;
+        m.data[1] = 64;
+        m.data[2] = 127;
+        bool consumed = pldpf::translateClapEventToPlMidiIn(&m.header, out, produced);
+        okMidi = okMidi && consumed && produced && out.type == PL_MIDIIN_SUSTAIN &&
+                 out.channel == 1 && out.value == 127 && out.noteId == 0 && out.sampleOffset == 11;
+
+        m.data[0] = 0x92;
+        m.data[1] = 60;
+        m.data[2] = 100;
+        consumed = pldpf::translateClapEventToPlMidiIn(&m.header, out, produced);
+        okMidi = okMidi && consumed && produced && out.type == PL_MIDIIN_NOTE_ON &&
+                 out.channel == 3 && out.note == 60 && out.velocity == 100 && out.noteId == 0;
+    }
+    check(okMidi, "DPF24a3: CLAP_EVENT_MIDI raw MIDI decoded with noteId 0");
+
+    {
+        clap_event_param_value_t p{};
+        p.header.size = sizeof(p);
+        p.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+        p.header.type = CLAP_EVENT_PARAM_VALUE;
+        p.param_id = 1;
+        p.value = 0.5;
+        bool consumed = pldpf::translateClapEventToPlMidiIn(&p.header, out, produced);
+        okPass = okPass && !consumed && !produced;
+        p.header.space_id = 99u;
+        consumed = pldpf::translateClapEventToPlMidiIn(&p.header, out, produced);
+        okPass = okPass && !consumed && !produced;
+    }
+    check(okPass, "DPF24a4: CLAP_EVENT_PARAM_VALUE passes through untouched");
+}
+
+void testDpf24bClapInputEndToEnd()
+{
+    std::printf("DPF24b - PitchLabDpfPlugin native CLAP input path\n");
+
+    PitchLabDpfPlugin plugin;
+    dpf24ConfigurePoly(plugin, 8);
+    std::vector<float> inL(static_cast<size_t>(kBlock), 0.0f);
+    std::vector<float> inR(static_cast<size_t>(kBlock), 0.0f);
+    std::vector<float> outL(static_cast<size_t>(kBlock), 0.0f);
+    std::vector<float> outR(static_cast<size_t>(kBlock), 0.0f);
+    const float* ip[2] = {inL.data(), inR.data()};
+    float* op[2] = {outL.data(), outR.data()};
+    const double twoPi = 6.28318530717958647692;
+    const double inc = twoPi * 220.0 / 48000.0;
+    double phase = 0.0;
+    auto fillInput = [&]() {
+        for (int i = 0; i < kBlock; ++i)
+            inL[static_cast<size_t>(i)] =
+                0.30f * static_cast<float>(std::sin(phase + inc * static_cast<double>(i)));
+        phase = std::fmod(phase + inc * static_cast<double>(kBlock), twoPi);
+    };
+
+    uint32_t nOut = 0;
+    PL_MidiInEvent ev[6];
+    ev[0] = dpf24ClapEv(0, PL_MIDIIN_NOTE_ON, 1, 60, 100, 0, 1, 0.0f);
+    ev[1] = dpf24ClapEv(0, PL_MIDIIN_NOTE_ON, 1, 60, 100, 0, 2, 0.0f);
+    ev[2] = dpf24ClapEv(0, PL_MIDIIN_NOTE_TUNING, 1, 60, 0, 0, 1, 4.0f);
+    ev[3] = dpf24ClapEv(0, PL_MIDIIN_NOTE_TUNING, 1, 60, 0, 0, 2, 7.0f);
+    ev[4] = dpf24ClapEv(0, PL_MIDIIN_NOTE_PRESSURE, 1, 60, 0, 0, 1, 0.1f);
+    ev[5] = dpf24ClapEv(0, PL_MIDIIN_NOTE_PRESSURE, 1, 60, 0, 0, 2, 1.0f);
+    fillInput();
+    plugin.testRunClapIn(ip, op, static_cast<uint32_t>(kBlock), ev, 6u, nullptr, 0u, &nOut);
+    for (int b = 0; b < 10; ++b) {
+        fillInput();
+        plugin.testRunClapIn(ip, op, static_cast<uint32_t>(kBlock), nullptr, 0u, nullptr, 0u,
+                             &nOut);
+    }
+    PL_UiState st{};
+    const bool gotUi = plugin.telemetry().getUi(st);
+    int activeC4 = 0;
+    bool found4 = false;
+    bool found7 = false;
+    for (int v = 0; v < PL_MAX_VOICES; ++v) {
+        const int state = st.voiceState[v];
+        if (st.voiceNote[v] == 60 &&
+            (state == PL_VOICE_ACTIVE || state == PL_VOICE_PRIMING || state == PL_VOICE_RELEASING))
+        {
+            ++activeC4;
+            if (std::fabs(dpf24CentsErr(st.voiceFactor[v], dpf24ExpectedFactor(60, 4.0))) <= 10.0)
+                found4 = true;
+            if (std::fabs(dpf24CentsErr(st.voiceFactor[v], dpf24ExpectedFactor(60, 7.0))) <= 10.0)
+                found7 = true;
+        }
+    }
+    std::printf("  INFO: DPF24b gotUi=%d active=%d activeC4=%d found4=%d found7=%d\n",
+                gotUi ? 1 : 0, st.activeVoices, activeC4, found4 ? 1 : 0, found7 ? 1 : 0);
+    for (int v = 0; v < PL_MAX_VOICES; ++v)
+        if (st.voiceState[v] != PL_VOICE_IDLE)
+            std::printf("    voice %d state=%d note=%d factor=%.5f\n", v, st.voiceState[v],
+                        st.voiceNote[v], static_cast<double>(st.voiceFactor[v]));
+    check(gotUi && st.activeVoices == 2 && activeC4 == 2 && found4 && found7,
+          "DPF24b1: 2x C4 noteId 1/2 both active & tuned +4/+7 st");
+
+    auto runPressureCase = [](bool withPressure) -> uint64_t {
+        PitchLabDpfPlugin p;
+        dpf24ConfigurePoly(p, 8);
+        std::vector<float> il(static_cast<size_t>(kBlock), 0.0f);
+        std::vector<float> ir(static_cast<size_t>(kBlock), 0.0f);
+        std::vector<float> ol(static_cast<size_t>(kBlock), 0.0f);
+        std::vector<float> orr(static_cast<size_t>(kBlock), 0.0f);
+        const float* inp[2] = {il.data(), ir.data()};
+        float* outp[2] = {ol.data(), orr.data()};
+        const double twoPi = 6.28318530717958647692;
+        const double inc = twoPi * 220.0 / 48000.0;
+        double phase = 0.0;
+        uint64_t h = 1469598103934665603ull;
+        PL_MidiInEvent e[6];
+        int ne = 4;
+        e[0] = dpf24ClapEv(0, PL_MIDIIN_NOTE_ON, 1, 60, 100, 0, 1, 0.0f);
+        e[1] = dpf24ClapEv(0, PL_MIDIIN_NOTE_ON, 1, 60, 100, 0, 2, 0.0f);
+        e[2] = dpf24ClapEv(0, PL_MIDIIN_NOTE_TUNING, 1, 60, 0, 0, 1, 4.0f);
+        e[3] = dpf24ClapEv(0, PL_MIDIIN_NOTE_TUNING, 1, 60, 0, 0, 2, 7.0f);
+        if (withPressure) {
+            e[4] = dpf24ClapEv(0, PL_MIDIIN_NOTE_PRESSURE, 1, 60, 0, 0, 1, 0.1f);
+            e[5] = dpf24ClapEv(0, PL_MIDIIN_NOTE_PRESSURE, 1, 60, 0, 0, 2, 1.0f);
+            ne = 6;
+        }
+        for (int b = 0; b < 12; ++b) {
+            for (int i = 0; i < kBlock; ++i)
+                il[static_cast<size_t>(i)] =
+                    0.30f * static_cast<float>(std::sin(phase + inc * static_cast<double>(i)));
+            phase = std::fmod(phase + inc * static_cast<double>(kBlock), twoPi);
+            uint32_t nO = 0;
+            p.testRunClapIn(inp, outp, static_cast<uint32_t>(kBlock), (b == 0) ? e : nullptr,
+                            (b == 0) ? static_cast<uint32_t>(ne) : 0u, nullptr, 0u, &nO);
+            h = dpf24HashFloats(h, ol.data(), kBlock);
+            h = dpf24HashFloats(h, orr.data(), kBlock);
+        }
+        return h;
+    };
+    const uint64_t hNo = runPressureCase(false);
+    const uint64_t hWith = runPressureCase(true);
+    check(hNo != 0ull && hNo == hWith,
+          "DPF24b2: NOTE_PRESSURE bit-identical with default Aftertouch=Off");
+}
+
+void testDpf24cMpeInModeParameter()
+{
+    std::printf("DPF24c - PL_PARAM_MPE_IN_MODE registration & roundtrip\n");
+
+    check(pl_params_count() == 106 && PL_PARAM_COUNT == 106 &&
+              static_cast<int>(PL_PARAM_MPE_IN_MODE) == 105,
+          "DPF24c1: 106 parameters, mpeInMode appended at index 105");
+
+    PitchLabDpfPlugin plugin;
+    Parameter p;
+    plugin.testInitParameter(PL_PARAM_MPE_IN_MODE, p);
+    const PL_ParamDesc* const d = pl_params_at(PL_PARAM_MPE_IN_MODE);
+    bool descOk =
+        (d != nullptr) && std::strcmp(static_cast<const char*>(p.symbol), d->id) == 0 &&
+        std::strcmp(static_cast<const char*>(p.name), d->label) == 0 && near(p.ranges.min, 0.0f) &&
+        near(p.ranges.max, 3.0f) && near(p.ranges.def, 0.0f) && p.midiCC == 0 &&
+        (p.hints & kParameterIsAutomatable) == 0 && (p.hints & kParameterIsInteger) != 0 &&
+        static_cast<int>(p.enumValues.count) == 4 &&
+        pl_params_target(PL_PARAM_MPE_IN_MODE) == PL_TARGET_POLY_ENGINE;
+    if (descOk) {
+        static const char* const kLabels[4] = {"Auto", "MPE 48 st", "MPE 24 st", "MPE 12 st"};
+        for (int c = 0; c < 4; ++c) {
+            if (!near(p.enumValues.values[c].value, static_cast<float>(c)) ||
+                std::strcmp(static_cast<const char*>(p.enumValues.values[c].label), kLabels[c]) !=
+                    0)
+                descOk = false;
+        }
+    }
+    check(descOk, "DPF24c2: mpeInMode choices/default/hints + target POLY_ENGINE");
+
+    plugin.testSetParameter(PL_PARAM_MPE_IN_MODE, 2.0f);
+    bool roundtrip = std::fabs(plugin.testGetParameter(PL_PARAM_MPE_IN_MODE) - 2.0f) < 1.0e-4f;
+    plugin.testPrepare(48000.0, static_cast<uint32_t>(kBlock));
+    for (int i = 0; i < 4; ++i)
+        plugin.testService();
+    roundtrip =
+        roundtrip && std::fabs(plugin.testGetParameter(PL_PARAM_MPE_IN_MODE) - 2.0f) < 1.0e-4f;
+    check(roundtrip, "DPF24c3: mpeInMode value roundtrip persists across prepare/service");
+}
+
+void testDpf24dOverflowTelemetry()
+{
+    std::printf("DPF24d - Max-Voices overflow telemetry (CLAP input)\n");
+
+    PitchLabDpfPlugin plugin;
+    dpf24ConfigurePoly(plugin, 4);
+    std::vector<float> inL(static_cast<size_t>(kBlock), 0.0f);
+    std::vector<float> inR(static_cast<size_t>(kBlock), 0.0f);
+    std::vector<float> outL(static_cast<size_t>(kBlock), 0.0f);
+    std::vector<float> outR(static_cast<size_t>(kBlock), 0.0f);
+    const float* ip[2] = {inL.data(), inR.data()};
+    float* op[2] = {outL.data(), outR.data()};
+    PL_MidiInEvent ev[6];
+    for (int i = 0; i < 6; ++i)
+        ev[i] = dpf24ClapEv(i, PL_MIDIIN_NOTE_ON, 1, 60 + i, 100, 0, i + 1, 0.0f);
+    uint32_t nOut = 0;
+    plugin.testRunClapIn(ip, op, static_cast<uint32_t>(kBlock), ev, 6u, nullptr, 0u, &nOut);
+    PL_UiState st{};
+    const bool gotUi = plugin.telemetry().getUi(st);
+    check(gotUi && st.midiInHeldVoices == 6 && st.voiceLimitOverflow == 2,
+          "DPF24d: 6 CLAP notes / Max Voices 4 -> held 6, overflow 2");
+}
+
+#if PL_TEST_HAVE_DLOPEN
+
+struct Dpf24EventList
+{
+    const clap_event_header_t* evs[64];
+    uint32_t count = 0u;
+};
+
+uint32_t CLAP_ABI dpf24InSize(const clap_input_events_t* list)
+{
+    const Dpf24EventList* const e =
+        (list != nullptr) ? static_cast<const Dpf24EventList*>(list->ctx) : nullptr;
+    return (e != nullptr) ? e->count : 0u;
+}
+
+const clap_event_header_t* CLAP_ABI dpf24InGet(const clap_input_events_t* list, uint32_t index)
+{
+    const Dpf24EventList* const e =
+        (list != nullptr) ? static_cast<const Dpf24EventList*>(list->ctx) : nullptr;
+    return (e != nullptr && index < e->count) ? e->evs[index] : nullptr;
+}
+
+bool CLAP_ABI dpf24OutPush(const clap_output_events_t*, const clap_event_header_t*)
+{
+    return true;
+}
+
+const void* CLAP_ABI dpf24HostGetExtension(const clap_host_t*, const char*)
+{
+    return nullptr;
+}
+
+void CLAP_ABI dpf24HostRequestRestart(const clap_host_t*) {}
+void CLAP_ABI dpf24HostRequestProcess(const clap_host_t*) {}
+void CLAP_ABI dpf24HostRequestCallback(const clap_host_t*) {}
+
+struct Dpf24AudioStore
+{
+    std::vector<std::vector<std::vector<float>>> channels;
+    std::vector<std::vector<float*>> ptrs;
+    std::vector<clap_audio_buffer_t> buffers;
+
+    void init(const std::vector<uint32_t>& counts, uint32_t frames)
+    {
+        channels.resize(counts.size());
+        ptrs.resize(counts.size());
+        buffers.assign(counts.size(), clap_audio_buffer_t{});
+        for (size_t b = 0; b < counts.size(); ++b) {
+            channels[b].assign(counts[b], std::vector<float>(frames, 0.0f));
+            ptrs[b].resize(counts[b]);
+            for (uint32_t c = 0; c < counts[b]; ++c)
+                ptrs[b][c] = channels[b][c].data();
+            buffers[b].data32 = ptrs[b].empty() ? nullptr : ptrs[b].data();
+            buffers[b].data64 = nullptr;
+            buffers[b].channel_count = counts[b];
+            buffers[b].latency = 0u;
+            buffers[b].constant_mask = 0ull;
+        }
+    }
+
+    void clearOutputs()
+    {
+        for (auto& bus : channels)
+            for (auto& ch : bus)
+                std::fill(ch.begin(), ch.end(), 0.0f);
+    }
+};
+
+struct Dpf24PluginGuard
+{
+    void* handle = nullptr;
+    const clap_plugin_entry_t* entry = nullptr;
+    const clap_plugin_t* plugin = nullptr;
+    bool started = false;
+    bool activated = false;
+
+    ~Dpf24PluginGuard()
+    {
+        if (plugin != nullptr) {
+            if (started && plugin->stop_processing != nullptr) plugin->stop_processing(plugin);
+            if (activated && plugin->deactivate != nullptr) plugin->deactivate(plugin);
+            if (plugin->destroy != nullptr) plugin->destroy(plugin);
+        }
+        if (entry != nullptr && entry->deinit != nullptr) entry->deinit();
+        if (handle != nullptr) dlclose(handle);
+    }
+};
+
+#endif // PL_TEST_HAVE_DLOPEN
+
+void testDpf24eBinaryProbe()
+{
+    std::printf("DPF24e - binary probe PitchLab.clap\n");
+
+#if !PL_TEST_HAVE_DLOPEN
+    check(true, "DPF24e skipped (dlopen unavailable on this platform)");
+#else
+    std::string path;
+    void* handle = nullptr;
+    auto tryOpen = [&](const char* candidate) {
+        if (handle != nullptr || candidate == nullptr || candidate[0] == '\0') return;
+        handle = dlopen(candidate, RTLD_NOW | RTLD_LOCAL);
+        if (handle != nullptr) path = candidate;
+    };
+    const char* const envPath = std::getenv("PL_CLAP_BIN");
+    if (envPath != nullptr) tryOpen(envPath);
+#ifdef PL_SOURCE_DIR
+    tryOpen((std::string(PL_SOURCE_DIR) + "/build-dpf/bin/PitchLab.clap").c_str());
+#endif
+#ifdef PL_BUILD_BIN_DIR
+    tryOpen((std::string(PL_BUILD_BIN_DIR) + "/PitchLab.clap").c_str());
+#endif
+#ifdef PL_SOURCE_DIR
+    tryOpen((std::string(PL_SOURCE_DIR) + "/build-core/bin/PitchLab.clap").c_str());
+#endif
+    if (handle == nullptr) {
+        check(false, "DPF24e: PitchLab.clap artifact not found/loadable");
+        return;
+    }
+
+    Dpf24PluginGuard guard;
+    guard.handle = handle;
+    guard.entry = static_cast<const clap_plugin_entry_t*>(dlsym(handle, "clap_entry"));
+    if (guard.entry == nullptr || guard.entry->init == nullptr || !guard.entry->init(path.c_str()))
+    {
+        check(false, "DPF24e: clap_entry init failed");
+        return;
+    }
+
+    const clap_plugin_factory_t* const factory =
+        static_cast<const clap_plugin_factory_t*>(guard.entry->get_factory(CLAP_PLUGIN_FACTORY_ID));
+    if (factory == nullptr || factory->get_plugin_count(factory) == 0u ||
+        factory->create_plugin == nullptr)
+    {
+        check(false, "DPF24e: clap plugin factory unavailable");
+        return;
+    }
+    const clap_plugin_descriptor_t* const desc = factory->get_plugin_descriptor(factory, 0u);
+    if (desc == nullptr || desc->id == nullptr) {
+        check(false, "DPF24e: plugin descriptor unavailable");
+        return;
+    }
+
+    clap_host_t host{};
+    host.clap_version = CLAP_VERSION;
+    host.host_data = nullptr;
+    host.name = "PitchLab Test Host";
+    host.vendor = "PitchLab";
+    host.url = "https://goeddel.net/plugins/pitchlab";
+    host.version = "1.0";
+    host.get_extension = dpf24HostGetExtension;
+    host.request_restart = dpf24HostRequestRestart;
+    host.request_process = dpf24HostRequestProcess;
+    host.request_callback = dpf24HostRequestCallback;
+
+    guard.plugin = factory->create_plugin(factory, &host, desc->id);
+    if (guard.plugin == nullptr || guard.plugin->init == nullptr ||
+        !guard.plugin->init(guard.plugin))
+    {
+        check(false, "DPF24e: plugin create/init failed");
+        return;
+    }
+
+    /* Guard against probing a stale artifact from an older build tree. */
+    const clap_plugin_params_t* const paramsExt = static_cast<const clap_plugin_params_t*>(
+        guard.plugin->get_extension(guard.plugin, CLAP_EXT_PARAMS));
+    if (paramsExt == nullptr || paramsExt->count == nullptr ||
+        paramsExt->count(guard.plugin) != static_cast<uint32_t>(PL_PARAM_COUNT))
+    {
+        std::printf("  INFO: stale artifact %s (param count != %d); run make\n", path.c_str(),
+                    PL_PARAM_COUNT);
+        check(false, "DPF24e: loaded PitchLab.clap does not match current parameters");
+        return;
+    }
+
+    const clap_plugin_note_ports_t* const notePorts = static_cast<const clap_plugin_note_ports_t*>(
+        guard.plugin->get_extension(guard.plugin, CLAP_EXT_NOTE_PORTS));
+    bool inOk = false;
+    bool outOk = false;
+    if (notePorts != nullptr && notePorts->count != nullptr && notePorts->get != nullptr) {
+        if (notePorts->count(guard.plugin, true) > 0u) {
+            clap_note_port_info_t info{};
+            if (notePorts->get(guard.plugin, 0u, true, &info))
+                inOk = (info.supported_dialects & CLAP_NOTE_DIALECT_CLAP) != 0u &&
+                       (info.supported_dialects & CLAP_NOTE_DIALECT_MIDI) != 0u &&
+                       (info.supported_dialects & CLAP_NOTE_DIALECT_MIDI_MPE) != 0u &&
+                       info.preferred_dialect == CLAP_NOTE_DIALECT_CLAP;
+        }
+        if (notePorts->count(guard.plugin, false) > 0u) {
+            clap_note_port_info_t info{};
+            if (notePorts->get(guard.plugin, 0u, false, &info))
+                outOk = (info.supported_dialects & CLAP_NOTE_DIALECT_CLAP) != 0u &&
+                        (info.supported_dialects & CLAP_NOTE_DIALECT_MIDI) != 0u &&
+                        (info.supported_dialects & CLAP_NOTE_DIALECT_MIDI_MPE) != 0u &&
+                        info.preferred_dialect == CLAP_NOTE_DIALECT_CLAP;
+        }
+    }
+    check(notePorts != nullptr && inOk && outOk,
+          "DPF24e1: note ports advertise CLAP preferred on input and output");
+
+    const clap_plugin_audio_ports_t* const audioPorts =
+        static_cast<const clap_plugin_audio_ports_t*>(
+            guard.plugin->get_extension(guard.plugin, CLAP_EXT_AUDIO_PORTS));
+    uint32_t nIn = 0u;
+    uint32_t nOut = 0u;
+    std::vector<uint32_t> inCh;
+    std::vector<uint32_t> outCh;
+    int mainInBus = -1;
+    if (audioPorts != nullptr && audioPorts->count != nullptr && audioPorts->get != nullptr) {
+        nIn = audioPorts->count(guard.plugin, true);
+        nOut = audioPorts->count(guard.plugin, false);
+        inCh.resize(nIn);
+        outCh.resize(nOut);
+        for (uint32_t i = 0u; i < nIn; ++i) {
+            clap_audio_port_info_t info{};
+            if (audioPorts->get(guard.plugin, i, true, &info)) {
+                inCh[i] = info.channel_count;
+                if (mainInBus < 0 && (info.flags & CLAP_AUDIO_PORT_IS_MAIN) != 0u)
+                    mainInBus = static_cast<int>(i);
+            }
+        }
+        for (uint32_t i = 0u; i < nOut; ++i) {
+            clap_audio_port_info_t info{};
+            if (audioPorts->get(guard.plugin, i, false, &info)) outCh[i] = info.channel_count;
+        }
+    }
+    if (mainInBus < 0 && nIn > 0u) mainInBus = 0;
+    if (guard.plugin->activate == nullptr || guard.plugin->process == nullptr || nIn == 0u ||
+        nOut == 0u || mainInBus < 0 || !guard.plugin->activate(guard.plugin, 48000.0, 32u, 512u))
+    {
+        check(false, "DPF24e: plugin activation/audio ports failed");
+        return;
+    }
+    guard.activated = true;
+    if (guard.plugin->start_processing == nullptr || !guard.plugin->start_processing(guard.plugin))
+    {
+        check(false, "DPF24e: start_processing failed");
+        return;
+    }
+    guard.started = true;
+
+    Dpf24AudioStore inStore;
+    Dpf24AudioStore outStore;
+    inStore.init(inCh, static_cast<uint32_t>(kBlock));
+    outStore.init(outCh, static_cast<uint32_t>(kBlock));
+
+    clap_event_param_value_t paramEv[12];
+    const uint32_t paramIds[12] = {PL_PARAM_PITCH_SOURCE,
+                                   PL_PARAM_PITCH_REFERENCE,
+                                   PL_PARAM_FIXED_REFERENCE_NOTE,
+                                   PL_PARAM_A4,
+                                   PL_PARAM_ENGINE_MOTOR,
+                                   PL_PARAM_MAX_VOICES,
+                                   PL_PARAM_DRY_WET,
+                                   PL_PARAM_GLIDE_MS,
+                                   PL_PARAM_MPE_IN_MODE,
+                                   PL_PARAM_AFTERTOUCH_MODE,
+                                   PL_PARAM_VELOCITY_DEPTH};
+    const double paramVals[12] = {static_cast<double>(PL_SRC_MIDI_POLY),
+                                  static_cast<double>(PL_REF_FIXED_A4),
+                                  69.0,
+                                  440.0,
+                                  3.0,
+                                  8.0,
+                                  100.0,
+                                  0.0,
+                                  static_cast<double>(PL_MPE_IN_MODE_AUTO),
+                                  0.0,
+                                  0.0};
+    const int nParamEv = 11;
+    for (int i = 0; i < nParamEv; ++i) {
+        std::memset(&paramEv[i], 0, sizeof(paramEv[i]));
+        paramEv[i].header.size = sizeof(clap_event_param_value_t);
+        paramEv[i].header.time = 0u;
+        paramEv[i].header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+        paramEv[i].header.type = CLAP_EVENT_PARAM_VALUE;
+        paramEv[i].param_id = paramIds[i];
+        paramEv[i].cookie = nullptr;
+        paramEv[i].note_id = -1;
+        paramEv[i].port_index = -1;
+        paramEv[i].channel = -1;
+        paramEv[i].key = -1;
+        paramEv[i].value = paramVals[i];
+    }
+
+    clap_event_note_t noteOn{};
+    noteOn.header.size = sizeof(noteOn);
+    noteOn.header.time = 0u;
+    noteOn.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+    noteOn.header.type = CLAP_EVENT_NOTE_ON;
+    noteOn.note_id = 0;
+    noteOn.port_index = 0;
+    noteOn.channel = 0;
+    noteOn.key = 60;
+    noteOn.velocity = 1.0;
+
+    clap_event_note_expression_t tuning{};
+    tuning.header.size = sizeof(tuning);
+    tuning.header.time = 0u;
+    tuning.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+    tuning.header.type = CLAP_EVENT_NOTE_EXPRESSION;
+    tuning.expression_id = CLAP_NOTE_EXPRESSION_TUNING;
+    tuning.note_id = 0;
+    tuning.port_index = 0;
+    tuning.channel = 0;
+    tuning.key = 60;
+    tuning.value = 7.0;
+
+    const double twoPi = 6.28318530717958647692;
+    const double inc = twoPi * 220.0 / 48000.0;
+    double phase = 0.0;
+    auto fillSignal = [&]() {
+        for (size_t b = 0; b < inStore.channels.size(); ++b) {
+            const bool isMain = (static_cast<int>(b) == mainInBus);
+            for (auto& ch : inStore.channels[b]) {
+                for (int i = 0; i < kBlock; ++i)
+                    ch[static_cast<size_t>(i)] =
+                        isMain
+                            ? 0.30f *
+                                  static_cast<float>(std::sin(phase + inc * static_cast<double>(i)))
+                            : 0.0f;
+            }
+        }
+        phase = std::fmod(phase + inc * static_cast<double>(kBlock), twoPi);
+    };
+
+    clap_output_events_t outEvents{};
+    outEvents.ctx = nullptr;
+    outEvents.try_push = dpf24OutPush;
+
+    auto runBlock = [&](Dpf24EventList& list, int64_t steadyTime) {
+        fillSignal();
+        outStore.clearOutputs();
+        clap_input_events_t inEvents{};
+        inEvents.ctx = &list;
+        inEvents.size = dpf24InSize;
+        inEvents.get = dpf24InGet;
+
+        clap_process_t proc{};
+        proc.steady_time = steadyTime;
+        proc.frames_count = static_cast<uint32_t>(kBlock);
+        proc.transport = nullptr;
+        proc.audio_inputs = inStore.buffers.data();
+        proc.audio_inputs_count = static_cast<uint32_t>(inStore.buffers.size());
+        proc.audio_outputs = outStore.buffers.data();
+        proc.audio_outputs_count = static_cast<uint32_t>(outStore.buffers.size());
+        proc.in_events = &inEvents;
+        proc.out_events = &outEvents;
+        guard.plugin->process(guard.plugin, &proc);
+    };
+
+    /* Block 0: send parameters only; give the service thread time to apply
+     * structural requests (pitch mode, max voices, motor) before audio notes. */
+    Dpf24EventList paramList;
+    for (int i = 0; i < nParamEv; ++i)
+        paramList.evs[paramList.count++] =
+            reinterpret_cast<const clap_event_header_t*>(&paramEv[i]);
+    runBlock(paramList, 0);
+
+    Dpf24EventList emptyList;
+    int64_t steady = static_cast<int64_t>(kBlock);
+    /* Let the service thread apply the structural parameter changes while
+     * audio keeps running (same settle pattern as the in-process tests). */
+    for (int i = 0; i < 20; ++i) {
+        runBlock(emptyList, steady);
+        steady += static_cast<int64_t>(kBlock);
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+
+    /* Native CLAP NOTE_ON + NOTE_TUNING(+7 st). */
+    Dpf24EventList noteList;
+    noteList.evs[noteList.count++] = reinterpret_cast<const clap_event_header_t*>(&noteOn);
+    noteList.evs[noteList.count++] = reinterpret_cast<const clap_event_header_t*>(&tuning);
+    runBlock(noteList, steady);
+    steady += static_cast<int64_t>(kBlock);
+    double sumSq = 0.0;
+    double sampleCount = 0.0;
+    bool finite = true;
+    for (int b = 0; b < 60; ++b) {
+        runBlock(emptyList, steady);
+        steady += static_cast<int64_t>(kBlock);
+        if (b >= 40) {
+            for (size_t bus = 0; bus < outStore.channels.size(); ++bus) {
+                for (const auto& ch : outStore.channels[bus]) {
+                    for (float v : ch) {
+                        if (!std::isfinite(v)) finite = false;
+                        sumSq += static_cast<double>(v) * static_cast<double>(v);
+                        sampleCount += 1.0;
+                    }
+                }
+            }
+        }
+    }
+    const double rms = (sampleCount > 0.0) ? std::sqrt(sumSq / sampleCount) : 0.0;
+    check(finite && rms > 1.0e-4,
+          "DPF24e2: native NOTE_ON + TUNING through clap_entry yields non-silent finite audio");
+    std::printf("  INFO: DPF24e clap=%s outRms=%.6f inBuses=%u outBuses=%u outCh0=%u\n",
+                path.c_str(), rms, static_cast<unsigned>(inStore.buffers.size()),
+                static_cast<unsigned>(outStore.buffers.size()), outCh.empty() ? 0u : outCh[0]);
+#endif
+}
+
 } // namespace
 
 int main()
 {
-    std::printf("PitchLab DPF-Adapter-Tests (DPF1..DPF23)\n\n");
+    std::printf("PitchLab DPF-Adapter-Tests (DPF1..DPF24)\n\n");
 
     setDefaultsForConstruction();
 
@@ -3417,6 +4221,11 @@ int main()
     testDpf21X11ResizePolicy();
     testDpf22MpeOut();
     testDpf23ClapNoteExpr();
+    testDpf24aClapInputTranslator();
+    testDpf24bClapInputEndToEnd();
+    testDpf24cMpeInModeParameter();
+    testDpf24dOverflowTelemetry();
+    testDpf24eBinaryProbe();
 
     std::printf("\n%s (%d Fehler)\n", (g_failures == 0) ? "ALLE TESTS BESTANDEN" : "FEHLER",
                 g_failures);

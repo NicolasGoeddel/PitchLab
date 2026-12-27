@@ -52,10 +52,21 @@ void DpfVizStage::drawXray(DpfVizHost& host, ImVec2 pos, ImVec2 size,
          11.0f);
     {
         char sum[48];
-        std::snprintf(sum, sizeof(sum), "%d / %d active", ui.activeVoices,
-                      static_cast<int>(host.vizParam(PL_PARAM_MAX_VOICES) + 0.5f));
-        textRight(dl, ImVec2(c1.x + w1 - 12.0f, c1.y + 8.0f), t.emerald, sum, 10.5f,
-                  monoFont());
+        const int maxV = static_cast<int>(host.vizParam(PL_PARAM_MAX_VOICES) + 0.5f);
+        std::snprintf(sum, sizeof(sum), "%d / %d active", ui.activeVoices, maxV);
+        if (ui.voiceLimitOverflow > 0) {
+            char over[48];
+            float overW;
+            std::snprintf(over, sizeof(over), " (+%d over limit!)", ui.voiceLimitOverflow);
+            overW = textWidth(over, 10.5f, monoFont());
+            textRight(dl, ImVec2(c1.x + w1 - 12.0f, c1.y + 8.0f), t.amber, over, 10.5f, monoFont());
+            textRight(dl, ImVec2(c1.x + w1 - 12.0f - overW, c1.y + 8.0f), t.emerald, sum, 10.5f,
+                      monoFont());
+        }
+        else {
+            textRight(dl, ImVec2(c1.x + w1 - 12.0f, c1.y + 8.0f), t.emerald, sum, 10.5f,
+                      monoFont());
+        }
     }
     {
         const float gx = c1.x + 12.0f;

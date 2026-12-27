@@ -82,6 +82,12 @@ public:
     void setClapNativePolyExpr(bool enable) noexcept;
     bool clapNativePolyExpr() const noexcept;
 
+    /* WP-87b CLAP input bridge: per-block native CLAP note/expression events.
+     * Audio thread only; zero allocation. The bridge sets these immediately
+     * before inner->process() and clears them immediately after. */
+    void setClapBlockInEvents(const PL_MidiInEvent* evs, uint32_t count, uint32_t dropped) noexcept;
+    void clearClapBlockInEvents() noexcept;
+
 #ifdef PL_DPF_TEST_HOOKS
     /* Deterministic hooks for tests/dpf_adapter_test.cpp. In this build the
      * background service thread is NOT started; tests drive serviceOnce()
@@ -101,6 +107,9 @@ public:
     void testRunAt(const float* const* inputs, float* const* outputs, uint32_t frames,
                    const MidiEvent* midiEvents, uint32_t midiEventCount, MidiEvent* midiOut,
                    uint32_t maxMidiOut, uint32_t* midiOutCount, int64_t nowNs);
+    void testRunClapIn(const float* const* inputs, float* const* outputs, uint32_t frames,
+                       const PL_MidiInEvent* clapIn, uint32_t clapInCount, MidiEvent* midiOut,
+                       uint32_t maxMidiOut, uint32_t* midiOutCount);
     void testResetOfflineDetector();
     void testBuildMidiOut(const PL_MidiEvent& e, MidiEvent& me);
     void testInitAudioPort(bool input, uint32_t index, AudioPort& port)
@@ -192,8 +201,13 @@ private:
 
     /* Audit D2: preallocated staging buffer so the adapter can pass >64 MIDI
      * events in one slice to pl_instance_process() (core priority filter and
-     * overflow accounting). 256 * sizeof(PL_MidiInEvent) stays off the stack. */
-    std::array<PL_MidiInEvent, 256> midiInStaging_;
+     * overflow accounting). WP-87b: 512 slots; buffer stays off the stack. */
+    std::array<PL_MidiInEvent, 512> midiInStaging_;
+
+    /* WP-87b: per-block native CLAP input events (audio thread only). */
+    const PL_MidiInEvent* clapInEvents_ = nullptr;
+    uint32_t clapInCount_ = 0;
+    uint32_t clapInDropped_ = 0;
 
     std::atomic<float> paramCache[PL_PARAM_COUNT];
     std::atomic<uint32_t> paramGen{0};

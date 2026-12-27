@@ -1241,6 +1241,8 @@ if(PL_WITH_DPF)
     target_compile_definitions(pl_dpf_adapter_test PRIVATE
         DISTRHO_PLUGIN_TARGET_STATIC=1
         PL_DPF_TEST_HOOKS=1
+        PL_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+        PL_BUILD_BIN_DIR="${CMAKE_BINARY_DIR}/bin"
     )
     if(PL_ENABLE_FORMANT_NN)
         target_compile_definitions(pl_dpf_adapter_test PRIVATE
@@ -1403,6 +1405,17 @@ target_link_libraries(pl_mpe_out_test
 target_compile_options(pl_mpe_out_test PRIVATE -Wall -Wextra)
 pl_add_rt_guard(pl_mpe_out_test)
 add_test(NAME mpe_out COMMAND pl_mpe_out_test)
+
+# ---------------------------------------------------------------------------
+# WP-87b: MPE & native CLAP Note Expression input (MI1..MI10). Pure C11,
+# RT-Guard, Label "core".
+# ---------------------------------------------------------------------------
+add_executable(pl_mpe_in_test mpe_in_test.c)
+target_link_libraries(pl_mpe_in_test
+   PRIVATE pl_core pl_midi pl_dsp pl_analysis ${PL_MATH_LIB})
+target_compile_options(pl_mpe_in_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_mpe_in_test)
+add_test(NAME mpe_in COMMAND pl_mpe_in_test)
 
 # ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).

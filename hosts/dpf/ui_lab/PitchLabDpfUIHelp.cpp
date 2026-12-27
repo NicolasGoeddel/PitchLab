@@ -138,6 +138,13 @@ RichHelpText paramHelpText(int index)
                 "channels, so micro-pitch and wide slides decode at the "
                 "correct scale. It has no effect on audio and does not touch "
                 "the classic 2-semitone MIDI Out Bend."};
+    case PL_PARAM_MPE_IN_MODE:
+        return {"Chooses how PitchLab interprets incoming MPE and CLAP note expressions.",
+                "Auto listens for the MPE Configuration Message on Channel 1 "
+                "and keeps ordinary MIDI bit-identical. MPE 48, 24 and 12 st "
+                "force the Lower Zone on Channels 2-16 with that per-voice "
+                "bend range, so MPE clips recorded without a handshake still "
+                "play at the right pitch."};
     case PL_PARAM_BEND_RANGE:
         return { "Sets how far the outgoing MIDI pitch bend can move.",
                  "Choose the range your receiving instrument expects, usually "
@@ -717,10 +724,11 @@ void PitchLabDpfUI::drawHelpModal()
             PL_PARAM_CHOIR_BASS_DB, PL_PARAM_CHOIR_AIR_DB
         };
         static const int kMidiIds[] = {
-            PL_PARAM_PITCH_WHEEL_RANGE,  PL_PARAM_VELOCITY_DEPTH, PL_PARAM_MOD_DEPTH_CENTS,
-            PL_PARAM_AFTERTOUCH_MODE,    PL_PARAM_SUSTAIN_MODE,   PL_PARAM_FREEZE_MIDI_CC,
-            PL_PARAM_MIDI_OUT_ENABLED,   PL_PARAM_MIDI_OUT_MODE,  PL_PARAM_BEND_RANGE,
-            PL_PARAM_MPE_OUT_BEND_RANGE, PL_PARAM_VELOCITY_FLOOR, PL_PARAM_VELOCITY_CEILING};
+            PL_PARAM_PITCH_WHEEL_RANGE, PL_PARAM_VELOCITY_DEPTH,     PL_PARAM_MOD_DEPTH_CENTS,
+            PL_PARAM_AFTERTOUCH_MODE,   PL_PARAM_SUSTAIN_MODE,       PL_PARAM_FREEZE_MIDI_CC,
+            PL_PARAM_MPE_IN_MODE,       PL_PARAM_MIDI_OUT_ENABLED,   PL_PARAM_MIDI_OUT_MODE,
+            PL_PARAM_BEND_RANGE,        PL_PARAM_MPE_OUT_BEND_RANGE, PL_PARAM_VELOCITY_FLOOR,
+            PL_PARAM_VELOCITY_CEILING};
         static const int kDetectIds[] = {
             PL_PARAM_PITCH_DETECTOR, PL_PARAM_A4, PL_PARAM_PITCH_MIN_HZ,
             PL_PARAM_PITCH_MAX_HZ, PL_PARAM_CONFIDENCE_GATE,

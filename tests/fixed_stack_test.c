@@ -546,7 +546,8 @@ static void test_fs4(void)
         PL_Instance* inst;
         PL_UiState ui;
         FsMeasure m;
-        PL_MidiInEvent ev[2];
+        PL_MidiInEvent ev[2] = {0};
+
         char tag[32];
         char det[220];
         int ok = 1;

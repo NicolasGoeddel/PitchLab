@@ -389,6 +389,12 @@ _`freezeMidiCc` · 0 to 119 · default 0_
 
 Assigns an optional dedicated MIDI CC to Freeze. 0 is Off. CC 1..119 uses the same Hold-to-Sample gesture as the UI button (hold >= 180 ms samples, release commits, short tap clears). CC1 (mod wheel), CC64 (sustain) and CC120/123 (panic) keep their dedicated roles.
 
+### MPE In
+
+_`mpeInMode` · choices: Auto, MPE 48 st, MPE 24 st, MPE 12 st · default Auto_
+
+Chooses how PitchLab interprets incoming MPE and CLAP note expressions. Auto listens for the MPE Configuration Message on Channel 1 and keeps ordinary MIDI bit-identical. MPE 48, 24 and 12 st force the Lower Zone on Channels 2-16 with that per-voice bend range, so MPE clips recorded without a handshake still play at the right pitch.
+
 ### MIDI Out
 
 _`midiOutEnabled` · bool · default on_

@@ -138,7 +138,8 @@ static void run_poly(PL_Instance* s, const PL_ParamBlock* b,
         int len = block;
         const float* in[2];
         float* out[2];
-        PL_MidiInEvent evs[4];
+        PL_MidiInEvent evs[4] = {0};
+
         int nev = 0;
         PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
         int no = 0;
@@ -403,7 +404,8 @@ static int test_i12(void)
             PL_ParamBlock bb;
             const float* cin[2];
             float* out[2];
-            PL_MidiInEvent evs[2];
+            PL_MidiInEvent evs[2] = {0};
+
             PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
             int nev = 0, no = 0;
             block_defaults(&bb);
@@ -762,7 +764,8 @@ static int test_i4(void)
         PL_ParamBlock bb = b;
         const float* in[2];
         float* out[2];
-        PL_MidiInEvent evs[1];
+        PL_MidiInEvent evs[1] = {0};
+
         int nev = 0;
         PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
         int no = 0;

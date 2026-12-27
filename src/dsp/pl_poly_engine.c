@@ -774,6 +774,43 @@ void pl_poly_engine_all_notes_off(PL_PolyEngine* eng)
         pl_voice_pool_all_off(eng->pool);
 }
 
+int pl_poly_engine_note_on_expr(PL_PolyEngine* eng, int note, int velocity, int channel,
+                                int32_t noteId, float initTuneSemis)
+{
+    int v, hv;
+    uint16_t trigMask = 0u;
+    if (eng == NULL || eng->pool == NULL) return -1;
+    /* WP-87b: base note factor; the per-voice tuning is stored separately and
+     * applied once via exprTuneCur in the frame-rate modulation path (never
+     * double-counted). With initTuneSemis == 0 this is bit-identical to
+     * pl_poly_engine_note_on(). */
+    v = pl_voice_pool_note_on_unison_expr(eng->pool, note, velocity, pl_pe_note_factor(eng, note),
+                                          PL_ATOMIC_LOAD_RLX(&eng->unisonMonoMode), channel, noteId,
+                                          initTuneSemis, &trigMask);
+    for (hv = 0; hv < PL_HUMANIZE_MAX_VOICES && hv < PL_MAX_VOICES; ++hv)
+        if (trigMask & (uint16_t)(1u << hv)) pl_humanize_trigger_voice(eng->humanize, hv);
+    return v;
+}
+
+void pl_poly_engine_note_off_expr(PL_PolyEngine* eng, int note, int channel, int32_t noteId)
+{
+    if (eng != NULL) pl_voice_pool_note_off_expr(eng->pool, note, channel, noteId);
+}
+
+void pl_poly_engine_set_voice_tuning_expr(PL_PolyEngine* eng, int note, int channel, int32_t noteId,
+                                          float tuneSemis, int snapNow)
+{
+    if (eng != NULL)
+        pl_voice_pool_set_voice_tuning_expr(eng->pool, note, channel, noteId, tuneSemis, snapNow);
+}
+
+void pl_poly_engine_set_voice_pressure_expr(PL_PolyEngine* eng, int note, int channel,
+                                            int32_t noteId, float pressure01)
+{
+    if (eng != NULL)
+        pl_voice_pool_set_voice_pressure_expr(eng->pool, note, channel, noteId, pressure01);
+}
+
 int pl_poly_engine_hold_note(PL_PolyEngine* eng, int note)
 {
     if (eng == NULL || eng->pool == NULL || note < 0 || note > 127)
@@ -828,12 +865,26 @@ void pl_poly_engine_snap_factors(PL_PolyEngine* eng)
         PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
         if (vo == NULL)
             continue;
-        if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_RELEASING)
+        if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_RELEASING) {
             pl_voice_pool_snap_voice_factor(eng->pool, v,
                                             pl_pe_voice_target_factor_v(eng, v, vo, NULL));
-        else if (vo->state == PL_VOICE_STEALING && vo->pendingNote >= 0)
-            vo->pendingFactor = pl_pe_voice_target_factor_note_v(eng, v, vo,
-                                                           vo->pendingNote, NULL);
+            /* WP-87b: the frame-rate modulation path adds exprTuneCur again;
+             * keep the base factor in the smoother without the tuning to
+             * avoid double-counting. */
+            if (vo->exprTuneCur != 0.0f || vo->exprTuneTarget != 0.0f) {
+                const float baseTgt = pl_pe_voice_base_target_factor_v(eng, vo);
+                vo->factor = baseTgt;
+                vo->startFactor = baseTgt;
+                vo->glideCurFactor = baseTgt;
+            }
+        } else if (vo->state == PL_VOICE_STEALING && vo->pendingNote >= 0) {
+            const float tgt = pl_pe_voice_target_factor_note_v(eng, v, vo, vo->pendingNote, NULL);
+            if (vo->exprTuneCur != 0.0f || vo->exprTuneTarget != 0.0f) {
+                vo->pendingFactor = pl_pe_note_factor(eng, vo->pendingNote);
+            } else {
+                vo->pendingFactor = tgt;
+            }
+        }
     }
 }
 

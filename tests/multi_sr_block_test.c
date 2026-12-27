@@ -125,7 +125,8 @@ static int m1_instance_motor(double sr, int motor, double* rmsOut,
     int total = ((int)(sr * 0.4) / blk) * blk;
     PL_ParamBlock pb;
     PL_Instance* inst;
-    PL_MidiInEvent ev;
+    PL_MidiInEvent ev = {0};
+
     PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
     float* in;
     float* out;
@@ -767,7 +768,8 @@ static double jitter_instance_rms(const int* pattern, int patN, int total,
 {
     PL_ParamBlock pb;
     PL_Instance* inst;
-    PL_MidiInEvent ev;
+    PL_MidiInEvent ev = {0};
+
     PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
     float* in = (float*)calloc((size_t)total, sizeof(float));
     float* out = (float*)calloc((size_t)total, sizeof(float));

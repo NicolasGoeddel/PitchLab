@@ -178,7 +178,8 @@ static void span(PL_Instance* s, const PL_ParamBlock* b, int from, int to,
     int pos, k;
     for (pos = from; pos < to; pos += MT_BLOCK) {
         const int len = (to - pos < MT_BLOCK) ? (to - pos) : MT_BLOCK;
-        PL_MidiInEvent bev[8];
+        PL_MidiInEvent bev[8] = {0};
+
         PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
         const float* in[2];
         float* out[2];

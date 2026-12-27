@@ -13,11 +13,203 @@
 #define PL_DPF_CLAP_NOTE_EXPR_TRANSLATOR_HPP_INCLUDED
 
 #include "clap/events.h"
+#include "pl_midi_types.h"
 
+#include <climits>
 #include <cstdint>
 #include <cstring>
 
 namespace pldpf {
+
+/* WP-87b: map a CLAP note_id to PL_MidiInEvent.noteId.
+ *   note_id == -1 (wildcard)  -> 0 (none/legacy)
+ *   note_id == 0 (valid CLAP) -> 1
+ *   note_id >= 0              -> note_id + 1  (>= 1, never 0) */
+inline int32_t mapClapNoteIdToPl(int32_t id) noexcept
+{
+    if (id < 0) return 0;
+    if (id == INT32_MAX) return 1;
+    return id + 1;
+}
+
+inline int clampIntValue(int v, int lo, int hi) noexcept
+{
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+/* Decode a short MIDI message with the exact same rules as the DPF adapter's
+ * translateMidiIn() helper. */
+inline bool translateMidiBytesToPlMidiIn(const uint8_t* d, uint32_t size, int offset,
+                                         PL_MidiInEvent& out) noexcept
+{
+    if (d == nullptr || size < 1u) return false;
+    const uint8_t status = d[0];
+    const int chan = static_cast<int>(status & 0x0Fu) + 1;
+
+    out = PL_MidiInEvent{};
+    out.sampleOffset = offset;
+    out.channel = chan;
+    out.note = 0;
+    out.velocity = 0;
+    out.value = 0;
+    out.noteId = 0;
+    out.exprValue = 0.0f;
+
+    switch (status & 0xF0u) {
+    case 0x90:
+        if (size < 3u) return false;
+        if (d[2] > 0u) {
+            out.type = PL_MIDIIN_NOTE_ON;
+            out.note = d[1] & 0x7Fu;
+            out.velocity = d[2] & 0x7Fu;
+        }
+        else {
+            out.type = PL_MIDIIN_NOTE_OFF;
+            out.note = d[1] & 0x7Fu;
+        }
+        return true;
+    case 0x80:
+        if (size < 2u) return false;
+        out.type = PL_MIDIIN_NOTE_OFF;
+        out.note = d[1] & 0x7Fu;
+        return true;
+    case 0xB0:
+        if (size < 3u) return false;
+        switch (d[1]) {
+        case 1:
+            out.type = PL_MIDIIN_MOD_WHEEL;
+            out.value = d[2] & 0x7Fu;
+            return true;
+        case 64:
+            out.type = PL_MIDIIN_SUSTAIN;
+            out.value = d[2] & 0x7Fu;
+            return true;
+        case 120:
+        case 123:
+            out.type = PL_MIDIIN_ALL_NOTES_OFF;
+            return true;
+        default:
+            if ((d[1] & 0x7Fu) <= 119) {
+                out.type = PL_MIDIIN_CC;
+                out.note = d[1] & 0x7Fu;
+                out.value = d[2] & 0x7Fu;
+                return true;
+            }
+            return false;
+        }
+    case 0xE0:
+        if (size < 3u) return false;
+        out.type = PL_MIDIIN_PITCH_BEND;
+        out.value = static_cast<int>(d[1] & 0x7Fu) | (static_cast<int>(d[2] & 0x7Fu) << 7);
+        return true;
+    case 0xD0:
+        if (size < 2u) return false;
+        out.type = PL_MIDIIN_CHANNEL_PRESSURE;
+        out.value = d[1] & 0x7Fu;
+        return true;
+    case 0xA0:
+        if (size < 3u) return false;
+        out.type = PL_MIDIIN_POLY_AFTERTOUCH;
+        out.note = d[1] & 0x7Fu;
+        out.value = d[2] & 0x7Fu;
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* WP-87b: pure, allocation-free translator for incoming CLAP events.
+ * Returns true if `ev` is a note/MIDI/expression event consumed by PitchLab
+ * (and must be filtered from DPF's inner input_events so DPF does not
+ * duplicate it). Sets `produced = true` when the event also yields an
+ * actionable PL_MidiInEvent in `out`. */
+inline bool translateClapEventToPlMidiIn(const clap_event_header_t* ev, PL_MidiInEvent& out,
+                                         bool& produced) noexcept
+{
+    produced = false;
+    out = PL_MidiInEvent{};
+    if (ev == nullptr || ev->space_id != CLAP_CORE_EVENT_SPACE_ID) return false;
+
+    switch (ev->type) {
+    case CLAP_EVENT_NOTE_ON: {
+        if (ev->size < sizeof(clap_event_note_t)) return true;
+        const clap_event_note_t* const n = reinterpret_cast<const clap_event_note_t*>(ev);
+        out.sampleOffset = static_cast<int>(ev->time);
+        out.type = PL_MIDIIN_NOTE_ON;
+        out.channel = (n->channel >= 0 && n->channel < 16) ? static_cast<int>(n->channel) + 1 : 1;
+        out.note = static_cast<int>(n->key) & 0x7F;
+        out.velocity = clampIntValue(static_cast<int>(n->velocity * 127.0 + 0.5), 1, 127);
+        out.value = 0;
+        out.noteId = mapClapNoteIdToPl(n->note_id);
+        out.exprValue = 0.0f;
+        produced = true;
+        return true;
+    }
+    case CLAP_EVENT_NOTE_OFF:
+    case CLAP_EVENT_NOTE_CHOKE: {
+        if (ev->size < sizeof(clap_event_note_t)) return true;
+        const clap_event_note_t* const n = reinterpret_cast<const clap_event_note_t*>(ev);
+        out.sampleOffset = static_cast<int>(ev->time);
+        out.type = (ev->type == CLAP_EVENT_NOTE_CHOKE) ? PL_MIDIIN_NOTE_CHOKE : PL_MIDIIN_NOTE_OFF;
+        out.channel = (n->channel >= 0 && n->channel < 16) ? static_cast<int>(n->channel) + 1 : 0;
+        out.note = (n->key >= 0 && n->key < 128) ? static_cast<int>(n->key) : -1;
+        out.velocity = 0;
+        out.value = 0;
+        out.noteId = mapClapNoteIdToPl(n->note_id);
+        out.exprValue = 0.0f;
+        produced = true;
+        return true;
+    }
+    case CLAP_EVENT_NOTE_END:
+        return true;
+    case CLAP_EVENT_NOTE_EXPRESSION: {
+        if (ev->size < sizeof(clap_event_note_expression_t)) return true;
+        const clap_event_note_expression_t* const ne =
+            reinterpret_cast<const clap_event_note_expression_t*>(ev);
+        out.sampleOffset = static_cast<int>(ev->time);
+        out.channel =
+            (ne->channel >= 0 && ne->channel < 16) ? static_cast<int>(ne->channel) + 1 : 0;
+        out.note = (ne->key >= 0 && ne->key < 128) ? static_cast<int>(ne->key) : -1;
+        out.noteId = mapClapNoteIdToPl(ne->note_id);
+        out.velocity = 0;
+        out.value = 0;
+        out.exprValue = 0.0f;
+        if (ne->expression_id == CLAP_NOTE_EXPRESSION_TUNING) {
+            out.type = PL_MIDIIN_NOTE_TUNING;
+            out.exprValue = static_cast<float>(ne->value);
+            produced = true;
+        }
+        else if (ne->expression_id == CLAP_NOTE_EXPRESSION_PRESSURE) {
+            float v = static_cast<float>(ne->value);
+            if (v < 0.0f) v = 0.0f;
+            if (v > 1.0f) v = 1.0f;
+            out.type = PL_MIDIIN_NOTE_PRESSURE;
+            out.exprValue = v;
+            produced = true;
+        }
+        else if (ne->expression_id == CLAP_NOTE_EXPRESSION_BRIGHTNESS) {
+            float v = static_cast<float>(ne->value);
+            if (v < 0.0f) v = 0.0f;
+            if (v > 1.0f) v = 1.0f;
+            out.type = PL_MIDIIN_NOTE_BRIGHTNESS;
+            out.exprValue = v;
+            produced = true;
+        }
+        /* VOLUME / PAN / VIBRATO / EXPRESSION / RELEASE: consumed, ignored. */
+        return true;
+    }
+    case CLAP_EVENT_MIDI: {
+        if (ev->size < sizeof(clap_event_midi_t)) return true;
+        const clap_event_midi_t* const m = reinterpret_cast<const clap_event_midi_t*>(ev);
+        produced = translateMidiBytesToPlMidiIn(m->data, 3u, static_cast<int>(ev->time), out);
+        return true;
+    }
+    default:
+        return false;
+    }
+}
 
 class ClapNoteExprTranslator
 {

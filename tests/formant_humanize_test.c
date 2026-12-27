@@ -867,7 +867,8 @@ static void fh5_render(int model, float spreadPct, Fh5Measure* m)
 {
     PL_ParamBlock b;
     PL_Instance* inst;
-    PL_MidiInEvent ev;
+    PL_MidiInEvent ev = {0};
+
     PL_InstanceState st;
     static float glide[FH5_LEN];
     float in[FH5_BLK];

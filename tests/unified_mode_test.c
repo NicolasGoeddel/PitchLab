@@ -272,7 +272,8 @@ static double render(PL_Instance* s, const PL_ParamBlock* b,
     for (pos = 0; pos < n; pos += UM_BLOCK) {
         const float* in[2];
         float* out[2];
-        PL_MidiInEvent bev[4];
+        PL_MidiInEvent bev[4] = {0};
+
         PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
         int nbev = 0;
         int no = 0;
@@ -465,7 +466,8 @@ static void render_span(PL_Instance* s, const PL_ParamBlock* b,
         const int len = (to - pos < UM_BLOCK) ? (to - pos) : UM_BLOCK;
         const float* in[2];
         float* out[2];
-        PL_MidiInEvent bev[1];
+        PL_MidiInEvent bev[1] = {0};
+
         PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
         int nbev = 0, no = 0;
 
@@ -517,7 +519,8 @@ static void test_mono_single_voice(void)
         const int len = (UM_N - pos < UM_BLOCK) ? (UM_N - pos) : UM_BLOCK;
         const float* in[2];
         float* out[2];
-        PL_MidiInEvent bev[3];
+        PL_MidiInEvent bev[3] = {0};
+
         PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
         int nbev = 0, no = 0;
 
@@ -722,7 +725,8 @@ static void test_transition(void)
                 const int pos = i * block;
                 const float* in[2];
                 float* out[2];
-                PL_MidiInEvent ev;
+                PL_MidiInEvent ev = {0};
+
                 PL_MidiInEvent* evp = NULL;
                 PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
                 int nev = 0, no = 0;

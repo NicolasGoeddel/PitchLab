@@ -101,6 +101,171 @@ void pl_inst_clear_poly_keys(PL_Instance* s)
     }
 }
 
+/* WP-87b: clear active MIDI/MPE/CLAP note tracking and pending bends. */
+static void inst_clear_tracked_notes(PL_Instance* s)
+{
+    int i;
+    for (i = 0; i < PL_INST_MAX_TRACKED_NOTES; ++i) {
+        s->polyTracked[i].active = 0;
+        s->polyTracked[i].keyDown = 0;
+        s->polyTracked[i].note = -1;
+        s->polyTracked[i].channel = 0;
+        s->polyTracked[i].noteId = 0;
+    }
+    s->polyTrackedCount = 0;
+    for (i = 0; i < 17; ++i)
+        s->mpeChanPendingBend[i] = 0.0f;
+    s->voiceOverflowHoldSec = 0.0f;
+    s->voiceOverflowPeakExcess = 0;
+}
+
+void pl_inst_clear_mpe_input_state(PL_Instance* s)
+{
+    int i;
+    if (s == NULL) return;
+    inst_clear_tracked_notes(s);
+    for (i = 0; i < 17; ++i) {
+        s->mpeRpnMsb[i] = -1;
+        s->mpeRpnLsb[i] = -1;
+    }
+    s->mpeLowerMembers = 0;
+    s->mpeUpperMembers = 0;
+    s->mpeMemberBendRange = 48;
+    atomic_store_explicit(&s->uiMidiInHeldVoices, 0, memory_order_relaxed);
+    atomic_store_explicit(&s->uiVoiceLimitOverflow, 0, memory_order_relaxed);
+    atomic_store_explicit(&s->uiMpeInZoneActive, 0, memory_order_relaxed);
+}
+
+/* WP-87b: block-local incoming MPE mode (0 Auto, 1..3 forced ranges). */
+static int inst_mpe_in_mode(const PL_Instance* s)
+{
+    return pl_inst_clamp((int)(pl_inst_bget(s, PL_PARAM_MPE_IN_MODE) + 0.5f), 0, 3);
+}
+
+static int inst_mpe_forced_bend_range(int mpeInMode)
+{
+    if (mpeInMode == PL_MPE_IN_MODE_48ST) return 48;
+    if (mpeInMode == PL_MPE_IN_MODE_24ST) return 24;
+    if (mpeInMode == PL_MPE_IN_MODE_12ST) return 12;
+    return 0;
+}
+
+static int inst_mpe_is_member_raw(const PL_Instance* s, int mpeInMode, int ch)
+{
+    if (ch < 1 || ch > 16) return 0;
+    if (inst_mpe_forced_bend_range(mpeInMode) > 0) return (ch >= 2 && ch <= 16) ? 1 : 0;
+    if (s->mpeLowerMembers > 0 && ch >= 2 && ch <= 1 + s->mpeLowerMembers) return 1;
+    if (s->mpeUpperMembers > 0 && ch >= 16 - s->mpeUpperMembers && ch <= 15) return 1;
+    return 0;
+}
+
+static int inst_mpe_classify_channel(const PL_Instance* s, int mpeInMode, int ch, int* bendRangeOut)
+{
+    if (bendRangeOut != NULL) *bendRangeOut = 0;
+    if (!inst_mpe_is_member_raw(s, mpeInMode, ch)) return 0;
+    if (bendRangeOut != NULL) {
+        const int forced = inst_mpe_forced_bend_range(mpeInMode);
+        *bendRangeOut = (forced > 0) ? forced : pl_inst_clamp(s->mpeMemberBendRange, 1, 96);
+    }
+    return 1;
+}
+
+/* WP-87b: MIDI MCM/RPN parser (CC101/100 = RPN select, CC6 = data MSB). */
+static void inst_mpe_handle_cc(PL_Instance* s, int mpeInMode, int ch, int cc, int val)
+{
+    int msb, lsb;
+    if (ch < 1 || ch > 16) return;
+    if (cc == 101) {
+        s->mpeRpnMsb[ch] = pl_inst_clamp(val, 0, 127);
+        return;
+    }
+    if (cc == 100) {
+        s->mpeRpnLsb[ch] = pl_inst_clamp(val, 0, 127);
+        return;
+    }
+    if (cc != 6) return;
+    msb = s->mpeRpnMsb[ch];
+    lsb = s->mpeRpnLsb[ch];
+    if (msb < 0 || lsb < 0) return;
+    if (msb == 0 && lsb == 6) {
+        const int n = pl_inst_clamp(val, 0, 15);
+        if (ch == 1) {
+            s->mpeLowerMembers = n;
+            if (n > 0 && !(s->mpeMemberBendRange >= 1 && s->mpeMemberBendRange <= 96))
+                s->mpeMemberBendRange = 48;
+        } else if (ch == 16) {
+            s->mpeUpperMembers = n;
+        }
+    } else if (msb == 0 && lsb == 0) {
+        if (inst_mpe_is_member_raw(s, mpeInMode, ch))
+            s->mpeMemberBendRange = pl_inst_clamp(val, 1, 96);
+    }
+}
+
+/* WP-87b: active-note table helpers (fixed size, zero allocation). */
+static PL_TrackedMidiNote* inst_tracked_find(PL_Instance* s, int note, int channel, int32_t noteId)
+{
+    int i;
+    for (i = 0; i < PL_INST_MAX_TRACKED_NOTES; ++i) {
+        PL_TrackedMidiNote* t = &s->polyTracked[i];
+        if (!t->active) continue;
+        if (noteId > 0) {
+            if (t->noteId == noteId) return t;
+        } else if (channel > 0) {
+            if (t->channel == channel && t->noteId == 0 && (note < 0 || t->note == note)) return t;
+        } else if (t->channel == 0 && t->noteId == 0 && t->note == note) {
+            return t;
+        }
+    }
+    return NULL;
+}
+
+static PL_TrackedMidiNote* inst_tracked_add(PL_Instance* s, int note, int channel, int32_t noteId)
+{
+    PL_TrackedMidiNote* t = inst_tracked_find(s, note, channel, noteId);
+    int i;
+    if (t != NULL) {
+        t->keyDown = 1;
+        return t;
+    }
+    for (i = 0; i < PL_INST_MAX_TRACKED_NOTES; ++i) {
+        if (!s->polyTracked[i].active) {
+            t = &s->polyTracked[i];
+            t->active = 1;
+            t->keyDown = 1;
+            t->note = note;
+            t->channel = channel;
+            t->noteId = noteId;
+            s->polyTrackedCount++;
+            return t;
+        }
+    }
+    return NULL;
+}
+
+static void inst_tracked_remove(PL_Instance* s, PL_TrackedMidiNote* t)
+{
+    if (t == NULL || !t->active) return;
+    t->active = 0;
+    t->keyDown = 0;
+    t->note = -1;
+    t->channel = 0;
+    t->noteId = 0;
+    if (s->polyTrackedCount > 0) s->polyTrackedCount--;
+}
+
+/* WP-87b: priority classification on input overflow. High priority events are
+ * never dropped before expression-class events. */
+static int inst_midi_in_is_expression(int tp)
+{
+    return (tp == PL_MIDIIN_PITCH_BEND || tp == PL_MIDIIN_MOD_WHEEL ||
+            tp == PL_MIDIIN_CHANNEL_PRESSURE || tp == PL_MIDIIN_POLY_AFTERTOUCH ||
+            tp == PL_MIDIIN_NOTE_TUNING || tp == PL_MIDIIN_NOTE_PRESSURE ||
+            tp == PL_MIDIIN_NOTE_BRIGHTNESS)
+               ? 1
+               : 0;
+}
+
 /* WP-114d: setzt die Harmony-Retrigger-Erkennung auf "kein Vorzustand". */
 void pl_inst_reset_harmony_prev(PL_Instance* s)
 {
@@ -683,18 +848,10 @@ if (nInEvents <= PL_INSTANCE_MAX_IN_EVENTS) {
 } else {
     int k;
     for (k = 0; k < nInEvents && c->nSel < PL_INSTANCE_MAX_IN_EVENTS; ++k) {
-        const int tp = inEvents[k].type;
-        if (tp != PL_MIDIIN_PITCH_BEND && tp != PL_MIDIIN_MOD_WHEEL
-            && tp != PL_MIDIIN_CHANNEL_PRESSURE
-            && tp != PL_MIDIIN_POLY_AFTERTOUCH)
-            c->sel[c->nSel++] = inEvents[k];
+        if (!inst_midi_in_is_expression(inEvents[k].type)) c->sel[c->nSel++] = inEvents[k];
     }
     for (k = 0; k < nInEvents && c->nSel < PL_INSTANCE_MAX_IN_EVENTS; ++k) {
-        const int tp = inEvents[k].type;
-        if (tp == PL_MIDIIN_PITCH_BEND || tp == PL_MIDIIN_MOD_WHEEL
-            || tp == PL_MIDIIN_CHANNEL_PRESSURE
-            || tp == PL_MIDIIN_POLY_AFTERTOUCH)
-            c->sel[c->nSel++] = inEvents[k];
+        if (inst_midi_in_is_expression(inEvents[k].type)) c->sel[c->nSel++] = inEvents[k];
     }
     c->evDropped = nInEvents - c->nSel;
     if (c->evDropped > 0) {
@@ -703,6 +860,10 @@ if (nInEvents <= PL_INSTANCE_MAX_IN_EVENTS) {
         c->doPanic = 1;
     }
 }
+
+/* WP-87b: Panic clears per-voice input tracking before this block's events
+ * are processed (so Note-Ons in the same block are tracked again). */
+if (c->doPanic) inst_clear_tracked_notes(s);
 
 /* WP-DPF-UI: MIDI-In-Live-Monitor spiegeln (reine Anzeige, keine
  * Verhaltensaenderung). Die zuletzt gueltigen Werte bleiben stehen. */
@@ -1795,10 +1956,19 @@ static void chunk_mode_midi_poly(PL_Instance* s, PL_ChunkCtx* c,
                                  const float* const* in, float* const* out,
                                  int nOut, int nSamples)
 {
-    struct PolyEv { int off; int type; int note; int vel; };
+    struct PolyEv {
+        int off;
+        int type;
+        int note;
+        int vel;
+        int channel;
+        int32_t noteId;
+        float exprVal;
+    };
     struct PolyEv pev[PL_INSTANCE_MAX_IN_EVENTS];
     int npev = 0;
     const int lastOff = pl_inst_max(0, nSamples - 1);
+    const int mpeInMode = inst_mpe_in_mode(s);
     int k;
 
     /* WP-30.2: Dry/Wet blocklokal vorrangig an die Poly-Mischung.
@@ -1815,38 +1985,65 @@ static void chunk_mode_midi_poly(PL_Instance* s, PL_ChunkCtx* c,
     for (k = 0; k < c->nSel && npev < PL_INSTANCE_MAX_IN_EVENTS; ++k) {
         const PL_MidiInEvent* e = &c->sel[k];
         int off = pl_inst_clamp(e->sampleOffset, 0, lastOff);
-        if (e->type == PL_MIDIIN_NOTE_ON) {
-            pev[npev].off = off; pev[npev].type = 1;
-            pev[npev].note = e->note; pev[npev].vel = e->velocity; ++npev;
-        } else if (e->type == PL_MIDIIN_NOTE_OFF) {
-            pev[npev].off = off; pev[npev].type = 2;
-            pev[npev].note = e->note; pev[npev].vel = 0; ++npev;
-        } else if (e->type == PL_MIDIIN_ALL_NOTES_OFF) {
-            pev[npev].off = off; pev[npev].type = 3;
-            pev[npev].note = -1; pev[npev].vel = 0; ++npev;
-        } else if (e->type == PL_MIDIIN_SUSTAIN) {
-            pev[npev].off = off; pev[npev].type = 4;
-            pev[npev].note = -1;
-            pev[npev].vel = (e->value >= 64) ? 127 : 0; ++npev;
-        } else if (e->type == PL_MIDIIN_MOD_WHEEL) {
-            pev[npev].off = off; pev[npev].type = 5;
-            pev[npev].note = -1;
-            pev[npev].vel = pl_inst_clamp(e->value, 0, 127); ++npev;
-        } else if (e->type == PL_MIDIIN_CHANNEL_PRESSURE) {
-            pev[npev].off = off; pev[npev].type = 6;
-            pev[npev].note = -1;
-            pev[npev].vel = pl_inst_clamp(e->value, 0, 127); ++npev;
-        } else if (e->type == PL_MIDIIN_POLY_AFTERTOUCH) {
-            pev[npev].off = off; pev[npev].type = 7;
-            pev[npev].note = e->note;
-            pev[npev].vel = pl_inst_clamp(e->value, 0, 127); ++npev;
-        } else if (e->type == PL_MIDIIN_PITCH_BEND) {
-            pev[npev].off = off;
-            pev[npev].type = 8;
-            pev[npev].note = -1;
-            pev[npev].vel = pl_inst_clamp(e->value, 0, 16383);
-            ++npev;
+        int ty = 0;
+        struct PolyEv* pe = &pev[npev];
+        if (e->type == PL_MIDIIN_NOTE_ON)
+            ty = 1;
+        else if (e->type == PL_MIDIIN_NOTE_OFF)
+            ty = 2;
+        else if (e->type == PL_MIDIIN_ALL_NOTES_OFF)
+            ty = 3;
+        else if (e->type == PL_MIDIIN_SUSTAIN)
+            ty = 4;
+        else if (e->type == PL_MIDIIN_MOD_WHEEL)
+            ty = 5;
+        else if (e->type == PL_MIDIIN_CHANNEL_PRESSURE)
+            ty = 6;
+        else if (e->type == PL_MIDIIN_POLY_AFTERTOUCH)
+            ty = 7;
+        else if (e->type == PL_MIDIIN_PITCH_BEND)
+            ty = 8;
+        else if (e->type == PL_MIDIIN_CC)
+            ty = 9;
+        else if (e->type == PL_MIDIIN_NOTE_TUNING)
+            ty = 10;
+        else if (e->type == PL_MIDIIN_NOTE_PRESSURE)
+            ty = 11;
+        else if (e->type == PL_MIDIIN_NOTE_BRIGHTNESS)
+            ty = 12;
+        else if (e->type == PL_MIDIIN_NOTE_CHOKE)
+            ty = 13;
+        else
+            continue;
+        pe->off = off;
+        pe->type = ty;
+        pe->note = -1;
+        pe->vel = 0;
+        pe->channel = e->channel;
+        pe->noteId = e->noteId;
+        pe->exprVal = e->exprValue;
+        if (ty == 1) {
+            pe->note = e->note;
+            pe->vel = e->velocity;
+        } else if (ty == 2 || ty == 13) {
+            pe->note = e->note;
+        } else if (ty == 4) {
+            pe->vel = (e->value >= 64) ? 127 : 0;
+        } else if (ty == 5 || ty == 6) {
+            pe->vel = pl_inst_clamp(e->value, 0, 127);
+        } else if (ty == 7) {
+            pe->note = e->note;
+            pe->vel = pl_inst_clamp(e->value, 0, 127);
+        } else if (ty == 8) {
+            pe->vel = pl_inst_clamp(e->value, 0, 16383);
+        } else if (ty == 9) {
+            pe->note = e->note; /* CC number */
+            pe->vel = pl_inst_clamp(e->value, 0, 127);
+        } else if (ty == 10 || ty == 11 || ty == 12) {
+            pe->note = e->note;
+            pe->exprVal = e->exprValue;
         }
+        ++npev;
     }
 
     {
@@ -1882,32 +2079,81 @@ static void chunk_mode_midi_poly(PL_Instance* s, PL_ChunkCtx* c,
 
             for (e = 0; e < npev; ++e) {
                 const int off = pev[e].off;
+                const int ch = pev[e].channel;
+                int bendRange = 0;
+                const int isMember = (ch >= 1 && ch <= 16)
+                                         ? inst_mpe_classify_channel(s, mpeInMode, ch, &bendRange)
+                                         : 0;
 
                 if (off > pos) {
                     render_poly_span_with_bend(s, c->freezeActiveNow, monoIn, out, effCh, pos,
                                                off - pos, nSamples, baseSemis, 1);
                     pos = off;
                 }
+                if (pev[e].type == 9) {
+                    inst_mpe_handle_cc(s, mpeInMode, ch, pev[e].note, pev[e].vel);
+                    continue;
+                }
                 if (pev[e].type == 5) {
                     pl_poly_swap_set_mod_wheel(s->polySwap, (float)pev[e].vel / 127.0f);
-                } else if (pev[e].type == 6) {
-                    pl_poly_swap_set_channel_pressure(s->polySwap, (float)pev[e].vel / 127.0f);
-                } else if (pev[e].type == 7) {
+                    continue;
+                }
+                if (pev[e].type == 7) {
                     pl_poly_swap_set_poly_aftertouch(s->polySwap, pev[e].note,
                                                      (float)pev[e].vel / 127.0f);
-                } else if (pev[e].type == 8) {
-                    pl_bend_set_bend14(&s->bend, pev[e].vel);
-                    pl_poly_swap_set_pitch_offset_semitones(
-                        s->polySwap, baseSemis + pl_bend_get_semis(&s->bend));
-                    if (pl_bend_is_active(&s->bend)) pl_poly_swap_snap_factors(s->polySwap);
-                } else if (c->monoPolyMode) {
+                    continue;
+                }
+                if (pev[e].type == 10) {
+                    if (c->monoPolyMode) {
+                        pl_poly_swap_set_voice_tuning_expr(s->polySwap, -1, 0, 0, pev[e].exprVal,
+                                                           0);
+                    } else {
+                        pl_poly_swap_set_voice_tuning_expr(s->polySwap, pev[e].note, ch,
+                                                           pev[e].noteId, pev[e].exprVal, 0);
+                    }
+                    continue;
+                }
+                if (pev[e].type == 11) {
+                    if (c->monoPolyMode) {
+                        pl_poly_swap_set_voice_pressure_expr(s->polySwap, -1, 0, 0, pev[e].exprVal);
+                    } else {
+                        pl_poly_swap_set_voice_pressure_expr(s->polySwap, pev[e].note, ch,
+                                                             pev[e].noteId, pev[e].exprVal);
+                    }
+                    continue;
+                }
+                if (pev[e].type == 12) {
+                    /* NOTE_BRIGHTNESS accepted, neutral in WP-87b. */
+                    continue;
+                }
+                if (pev[e].type == 6) {
+                    if (isMember) {
+                        pl_poly_swap_set_voice_pressure_expr(s->polySwap, -1, ch, 0,
+                                                             (float)pev[e].vel / 127.0f);
+                    } else {
+                        pl_poly_swap_set_channel_pressure(s->polySwap, (float)pev[e].vel / 127.0f);
+                    }
+                    continue;
+                }
+                if (pev[e].type == 8) {
+                    if (isMember) {
+                        const float bsemis =
+                            (((float)pev[e].vel - 8192.0f) / 8192.0f) * (float)bendRange;
+                        if (ch >= 1 && ch <= 16) s->mpeChanPendingBend[ch] = bsemis;
+                        pl_poly_swap_set_voice_tuning_expr(s->polySwap, -1, ch, 0, bsemis, 0);
+                    } else {
+                        pl_bend_set_bend14(&s->bend, pev[e].vel);
+                        pl_poly_swap_set_pitch_offset_semitones(
+                            s->polySwap, baseSemis + pl_bend_get_semis(&s->bend));
+                        if (pl_bend_is_active(&s->bend)) pl_poly_swap_snap_factors(s->polySwap);
+                    }
+                    continue;
+                }
+
+                if (c->monoPolyMode) {
                     /* WP-49: Ein-Stimmen-Spielverhalten mit Notenstapel.
-                     * Note-On legt die Note oben auf den Stapel, Note-Off
-                     * entfernt sie wieder. Der oberste noch gehaltene Ton
-                     * klingt; ein Wechsel stimmt die LAUFENDE Stimme um
-                     * (keine neue Stimme, keine 20-ms-Verdraengungsblende,
-                     * kein erneutes 85-ms-Einschwingen) - die Schnelligkeit
-                     * bestimmt die Glide-Glaettung (glideMs). */
+                     * WP-87b: MPE/CLAP expressions apply to the active mono
+                     * voice via the wildcard (note -1, ch 0, noteId 0). */
                     if (pev[e].type == 1) {
                         const int n = pev[e].note;
                         if (n >= 0 && n < 128) {
@@ -1915,13 +2161,17 @@ static void chunk_mode_midi_poly(PL_Instance* s, PL_ChunkCtx* c,
                             s->polyKeyDown[n] = 1;
                             mono_stack_push(s, n);
                             mono_stack_apply(s, pev[e].vel);
+                            if (isMember && ch >= 1 && ch <= 16 &&
+                                s->mpeChanPendingBend[ch] != 0.0f) {
+                                pl_poly_swap_set_voice_tuning_expr(s->polySwap, -1, 0, 0,
+                                                                   s->mpeChanPendingBend[ch], 1);
+                            }
                         }
-                    } else if (pev[e].type == 2) {
+                    } else if (pev[e].type == 2 || pev[e].type == 13) {
                         const int n = pev[e].note;
+                        const int ignoreSustain = (pev[e].type == 13) ? 1 : 0;
                         if (n >= 0 && n < 128) {
-                            if (s->polySustainDown) {
-                                /* Pedal: Note bleibt im Stapel, nur die Taste
-                                 * ist losgelassen. */
+                            if (!ignoreSustain && s->polySustainDown) {
                                 if (s->polyKeyDown[n]) {
                                     s->polyKeyDown[n] = 0;
                                     s->polySustained[n] = 1;
@@ -1929,9 +2179,6 @@ static void chunk_mode_midi_poly(PL_Instance* s, PL_ChunkCtx* c,
                             } else {
                                 s->polyKeyDown[n] = 0;
                                 s->polySustained[n] = 0;
-                                /* Note-Off einer NICHT oben liegenden Note
-                                 * entfernt sie nur aus dem Stapel; der Klang
-                                 * bleibt unveraendert. */
                                 mono_stack_remove(s, n);
                                 mono_stack_apply(s, 100);
                             }
@@ -1958,55 +2205,119 @@ static void chunk_mode_midi_poly(PL_Instance* s, PL_ChunkCtx* c,
                         pl_inst_clear_poly_keys(s);
                         pl_inst_mono_stack_clear(s);
                         s->monoPolyPlayedNote = -1;
+                        inst_clear_tracked_notes(s);
                     }
                 } else if (pev[e].type == 1) {
                     const int n = pev[e].note;
-                    if (n >= 0 && n < 128 && !s->polyKeyDown[n]) {
-                        s->polyKeyDown[n] = 1;
-                        if (s->polySustained[n])
-                            s->polySustained[n] = 0;
-                        else
-                            s->polySounding++;
+                    const int noteIdOn = (pev[e].noteId > 0) ? 1 : 0;
+                    const int scopedCh = noteIdOn ? ch : (isMember ? ch : 0);
+                    const int32_t nid = noteIdOn ? pev[e].noteId : 0;
+                    const float initTune =
+                        noteIdOn
+                            ? 0.0f
+                            : (isMember && ch >= 1 && ch <= 16 ? s->mpeChanPendingBend[ch] : 0.0f);
+                    if (!noteIdOn && !isMember) {
+                        if (n >= 0 && n < 128 && !s->polyKeyDown[n]) {
+                            s->polyKeyDown[n] = 1;
+                            if (s->polySustained[n])
+                                s->polySustained[n] = 0;
+                            else
+                                s->polySounding++;
+                        }
+                        pl_poly_swap_note_on(s->polySwap, n, pev[e].vel);
+                        if (n >= 0 && n < 128) inst_tracked_add(s, n, 0, 0);
+                    } else {
+                        if (n >= 0 && n < 128) inst_tracked_add(s, n, scopedCh, nid);
+                        pl_poly_swap_note_on_expr(s->polySwap, n, pev[e].vel, scopedCh, nid,
+                                                  initTune);
                     }
-                    pl_poly_swap_note_on(s->polySwap, n, pev[e].vel);
+                    s->polySounding = s->polyTrackedCount;
                 } else if (pev[e].type == 2) {
                     const int n = pev[e].note;
-                    if (n >= 0 && n < 128) {
-                        if (s->polySustainDown) {
-                            if (s->polyKeyDown[n]) {
-                                s->polyKeyDown[n] = 0;
-                                s->polySustained[n] = 1;
+                    const int noteIdOn = (pev[e].noteId > 0) ? 1 : 0;
+                    if (!noteIdOn && !isMember) {
+                        if (n >= 0 && n < 128) {
+                            if (s->polySustainDown) {
+                                if (s->polyKeyDown[n]) {
+                                    s->polyKeyDown[n] = 0;
+                                    s->polySustained[n] = 1;
+                                }
+                                {
+                                    PL_TrackedMidiNote* t = inst_tracked_find(s, n, 0, 0);
+                                    if (t != NULL) t->keyDown = 0;
+                                }
+                            } else {
+                                PL_TrackedMidiNote* t = inst_tracked_find(s, n, 0, 0);
+                                if (s->polyKeyDown[n]) {
+                                    s->polyKeyDown[n] = 0;
+                                    s->polySounding--;
+                                } else if (s->polySustained[n]) {
+                                    s->polySustained[n] = 0;
+                                    s->polySounding--;
+                                }
+                                pl_poly_swap_note_off(s->polySwap, n);
+                                inst_tracked_remove(s, t);
                             }
-                        } else {
-                            if (s->polyKeyDown[n]) {
-                                s->polyKeyDown[n] = 0;
-                                s->polySounding--;
-                            } else if (s->polySustained[n]) {
-                                s->polySustained[n] = 0;
-                                s->polySounding--;
+                        }
+                    } else {
+                        const int scopedCh = noteIdOn ? ch : (isMember ? ch : 0);
+                        const int32_t nid = noteIdOn ? pev[e].noteId : 0;
+                        PL_TrackedMidiNote* t = inst_tracked_find(s, n, scopedCh, nid);
+                        if (t != NULL) {
+                            if (s->polySustainDown) {
+                                if (t->keyDown) t->keyDown = 0;
+                            } else {
+                                inst_tracked_remove(s, t);
+                                pl_poly_swap_note_off_expr(s->polySwap, n, ch, pev[e].noteId);
                             }
-                            pl_poly_swap_note_off(s->polySwap, n);
+                        } else if (!s->polySustainDown) {
+                            pl_poly_swap_note_off_expr(s->polySwap, n, ch, pev[e].noteId);
                         }
                     }
+                    s->polySounding = s->polyTrackedCount;
+                } else if (pev[e].type == 13) {
+                    PL_TrackedMidiNote* t = inst_tracked_find(s, pev[e].note, ch, pev[e].noteId);
+                    if (t != NULL) inst_tracked_remove(s, t);
+                    pl_poly_swap_note_off_expr(s->polySwap, pev[e].note, ch, pev[e].noteId);
+                    s->polySounding = s->polyTrackedCount;
                 } else if (pev[e].type == 4) {
                     const int on = (pev[e].vel >= 64) ? 1 : 0;
                     if (s->polySustainDown && !on) {
                         int n;
                         for (n = 0; n < 128; ++n) {
                             if (s->polySustained[n]) {
+                                PL_TrackedMidiNote* t;
                                 s->polySustained[n] = 0;
                                 if (s->polySounding > 0) s->polySounding--;
                                 pl_poly_swap_note_off(s->polySwap, n);
+                                t = inst_tracked_find(s, n, 0, 0);
+                                if (t != NULL) inst_tracked_remove(s, t);
+                            }
+                        }
+                        {
+                            int i;
+                            for (i = 0; i < PL_INST_MAX_TRACKED_NOTES; ++i) {
+                                PL_TrackedMidiNote* t = &s->polyTracked[i];
+                                if (t->active && !t->keyDown &&
+                                    (t->channel != 0 || t->noteId != 0)) {
+                                    const int tnote = t->note;
+                                    const int tch = t->channel;
+                                    const int32_t tnid = t->noteId;
+                                    inst_tracked_remove(s, t);
+                                    pl_poly_swap_note_off_expr(s->polySwap, tnote, tch, tnid);
+                                }
                             }
                         }
                     }
                     s->polySustainDown = on;
-                } else {
+                    s->polySounding = s->polyTrackedCount;
+                } else if (pev[e].type == 3) {
                     pl_poly_swap_all_notes_off(s->polySwap);
                     pl_bend_reset(&s->bend);
                     pl_poly_swap_set_pitch_offset_semitones(s->polySwap, baseSemis);
                     pl_inst_clear_poly_keys(s);
                     s->polySounding = 0;
+                    inst_clear_tracked_notes(s);
                 }
             }
             if (pos < nSamples) {
@@ -2127,6 +2438,8 @@ if (s->prevPolyMidiActive && !(c->polyMode || c->monoPolyMode)) {
     pl_inst_clear_poly_keys(s);
     pl_inst_mono_stack_clear(s);
     s->monoPolyPlayedNote = -1;
+    s->polySounding = 0;
+    inst_clear_tracked_notes(s);
 }
 s->prevPolyMidiActive = (c->polyMode || c->monoPolyMode) ? 1 : 0;
 
@@ -2433,6 +2746,9 @@ if (s->freeze != NULL) {
  * Poly-Stimmen und den Bend hart zuruecksetzen. Die Panik oben beendet nur
  * die MIDI-Out-Note; ohne diesen Schritt koennten im Poly-Modus Stimmen
  * klingen, deren Note-On/Off verworfen wurde. */
+if (c->evDropped > 0) {
+    inst_clear_tracked_notes(s);
+}
 if (c->evDropped > 0 && s->polySwap != NULL) {
     pl_poly_swap_all_notes_off(s->polySwap);
     pl_bend_reset(&s->bend);
@@ -2463,6 +2779,39 @@ if (s->midiDelay != NULL) {
 }
 
 s->absSample += nSamples;
+
+/* WP-87b: Max-Voices overflow hold timer & MIDI/MPE input telemetry. */
+if (c->polyMode) {
+    const int maxV =
+        pl_inst_clamp((int)(pl_inst_bget(s, PL_PARAM_MAX_VOICES) + 0.5f), 1, PL_MAX_VOICES);
+    const int held = s->polyTrackedCount;
+    const int excess = (held > maxV) ? (held - maxV) : 0;
+    if (excess > 0) {
+        s->voiceOverflowHoldSec = 1.5f;
+        if (excess > s->voiceOverflowPeakExcess) s->voiceOverflowPeakExcess = excess;
+    } else if (s->voiceOverflowHoldSec > 0.0f) {
+        const double sr = (s->sampleRate > 0.0) ? s->sampleRate : 48000.0;
+        s->voiceOverflowHoldSec -= (float)((double)nSamples / sr);
+        if (s->voiceOverflowHoldSec <= 0.0f) {
+            s->voiceOverflowHoldSec = 0.0f;
+            s->voiceOverflowPeakExcess = 0;
+        }
+    }
+    atomic_store_explicit(&s->uiMidiInHeldVoices, held, memory_order_relaxed);
+    atomic_store_explicit(&s->uiVoiceLimitOverflow,
+                          (excess > 0) ? excess : s->voiceOverflowPeakExcess, memory_order_relaxed);
+} else {
+    s->voiceOverflowHoldSec = 0.0f;
+    s->voiceOverflowPeakExcess = 0;
+    atomic_store_explicit(&s->uiMidiInHeldVoices, 0, memory_order_relaxed);
+    atomic_store_explicit(&s->uiVoiceLimitOverflow, 0, memory_order_relaxed);
+}
+{
+    const int mpeInMode = inst_mpe_in_mode(s);
+    const int zoneActive =
+        (mpeInMode != 0 || s->mpeLowerMembers > 0 || s->mpeUpperMembers > 0) ? 1 : 0;
+    atomic_store_explicit(&s->uiMpeInZoneActive, zoneActive, memory_order_relaxed);
+}
 
 /* ---- P5/P6: UI-Anzeige ---- */
 /* WP-118b: Detektor-f0 und Stimmen-Faktoren werden im selben

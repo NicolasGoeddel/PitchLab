@@ -542,6 +542,7 @@ PL_VoicePool* pl_voice_pool_create(void)
     PL_ATOMIC_STORE_RLX(&pool->channelPressure, 0.0f);
     pool->atCoef     = 0.0f;
     pool->exprCoef   = 0.0f;
+    pool->exprTuneCoef = 0.0f;
     PL_ATOMIC_STORE_RLX(&pool->envAttackMs, 0.0f);
     PL_ATOMIC_STORE_RLX(&pool->envDecayMs, 0.0f);
     PL_ATOMIC_STORE_RLX(&pool->envSustainPct, 100.0f);
@@ -613,6 +614,7 @@ PL_VoicePool* pl_voice_pool_create(void)
         vo->pendingIsHeldVoice = 0;
         vo->envRelStart = 0.0f;
         vo->envRelStep = 0.0f;
+        pl_vp_clear_voice_identity(vo);
     }
     pan_center_all(pool);
     return pool;
@@ -793,6 +795,12 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
                    ((double)PL_AT_SMOOTH_MS * 0.001 * pool->sampleRate)));
     pool->exprCoef = (float)(1.0 - exp(-1.0 /
                      ((double)PL_EXPR_SMOOTH_MS * 0.001 * pool->sampleRate)));
+    /* WP-87b: per-voice tuning smoother at PL_POLY_FRAME_SIZE frame rate. */
+    {
+        const double dtFrameMs = (double)PL_POLY_FRAME_SIZE * 1000.0 / pool->sampleRate;
+        pool->exprTuneCoef = (float)(1.0 - exp(-dtFrameMs / (double)PL_EXPR_TUNE_SMOOTH_MS));
+        if (!(pool->exprTuneCoef > 0.0f)) pool->exprTuneCoef = 1.0f;
+    }
 
     pool->v0ApStep = (pool->sampleRate > 0.0)
         ? (float)(1.0 / (0.010 * pool->sampleRate)) : 1.0f;
@@ -1105,6 +1113,7 @@ void pl_voice_pool_reset(PL_VoicePool* pool)
         vo->pendingIsHeldVoice = 0;
         vo->envRelStart = 0.0f;
         vo->envRelStep = 0.0f;
+        pl_vp_clear_voice_identity(vo);
         pl_vp_reset_dsp_state(pool, vo, 1.0f);
         /* WP-98: Formant-Spreizung ist Live-Parameter, kein Reset-Zustand. */
         if (vo->engine != NULL)

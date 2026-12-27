@@ -461,6 +461,8 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
     char v0[32], s0[64], v1[32], s1[64], v2[40], s2[64], v3[40], s3[64];
     char v4[40], s4[64], v5[40], s5[64], v6[32], s6[64];
     char nm[8];
+    bool chain3Overflow = false;
+    int chain3MaxV = 0;
 
     if (haveUi_ && ui_.voiced)
     {
@@ -493,6 +495,8 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
         const char* srcName = choiceLabel(PL_PARAM_PITCH_SOURCE);
         const int maxV = static_cast<int>(values[PL_PARAM_MAX_VOICES] + 0.5f);
         const int act = haveUi_ ? ui_.activeVoices : 0;
+        chain3Overflow = (src == PL_SRC_MIDI_POLY && haveUi_ && ui_.voiceLimitOverflow > 0);
+        chain3MaxV = maxV;
         /* WP-100: kompakter Unison-Tag fuer Karte 3. */
         const int uMode =
             static_cast<int>(values[PL_PARAM_VOICE_UNISON] + 0.5f);
@@ -540,10 +544,18 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
             const char* modeName = srcName;
             if (compactChain && src == 2) modeName = "Mono";
             else if (compactChain && src == 3) modeName = "Poly";
-            std::snprintf(v2, sizeof(v2), "%s · %d/%d%s", modeName,
-                          multiVoice ? act : (act > 0 ? 1 : 0),
-                          multiVoice ? maxV : 1,
-                          (src == 2 || src == 3) ? uTag : "");
+            if (chain3Overflow) {
+                if (compactChain)
+                    std::snprintf(v2, sizeof(v2), "%s · %d/%d!", modeName, act, maxV);
+                else
+                    std::snprintf(v2, sizeof(v2), "%s · %d/%d (+%d!)", modeName, act, maxV,
+                                  static_cast<int>(ui_.voiceLimitOverflow));
+            }
+            else {
+                std::snprintf(v2, sizeof(v2), "%s · %d/%d%s", modeName,
+                              multiVoice ? act : (act > 0 ? 1 : 0), multiVoice ? maxV : 1,
+                              (src == 2 || src == 3) ? uTag : "");
+            }
             std::snprintf(s2, sizeof(s2), "Factor %.3fx · Glide %d ms",
                           haveUi_ ? ui_.effectiveFactor : 1.0f,
                           static_cast<int>(values[PL_PARAM_GLIDE_MS] + 0.5f));
@@ -634,11 +646,11 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
                           origin.y);
         const ImVec2 pmax(pmin.x + cardW, pmin.y + cardH);
         const bool active = (chainActive_ == i);
+        const ImU32 accent = (i == 2 && chain3Overflow) ? t.amber : colors[i];
         dl->AddRectFilled(pmin, pmax, active ? t.bgElevated : t.bgPanel, 3.0f);
-        dl->AddRect(pmin, pmax, active ? colors[i] : t.border, 3.0f, 0, 1.0f);
+        dl->AddRect(pmin, pmax, (active || accent != colors[i]) ? accent : t.border, 3.0f, 0, 1.0f);
         if (active)
-            dl->AddRectFilled(ImVec2(pmin.x, pmin.y), ImVec2(pmax.x, pmin.y + 2.0f),
-                              colors[i]);
+            dl->AddRectFilled(ImVec2(pmin.x, pmin.y), ImVec2(pmax.x, pmin.y + 2.0f), accent);
 
         const bool hasToggle = (i == 1 || i == 3 || i == 5);
         const ImVec2 togSize(42.0f, 18.0f);
@@ -662,12 +674,11 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
             : (freezeBadge ? (freezeBadgeMin.x - 4.0f) : (pmax.x - 10.0f));
         dl->PushClipRect(ImVec2(pmin.x + 2.0f, pmin.y + 2.0f),
                          ImVec2(clipRight, pmax.y - 4.0f), true);
-        led(dl, ImVec2(pmin.x + 13.0f, pmin.y + 14.0f), 2.8f, colors[i], true);
+        led(dl, ImVec2(pmin.x + 13.0f, pmin.y + 14.0f), 2.8f, accent, true);
         text(dl, ImVec2(pmin.x + 21.0f, pmin.y + 8.0f), t.textSecond,
              compactChain ? titlesShort[i] : titles[i], 10.0f);
 
-        text(dl, ImVec2(pmin.x + 10.0f, pmin.y + 27.0f), colors[i], vals[i],
-             11.0f, monoFont());
+        text(dl, ImVec2(pmin.x + 10.0f, pmin.y + 27.0f), accent, vals[i], 11.0f, monoFont());
         if (!compactChain)
             text(dl, ImVec2(pmin.x + 10.0f, pmin.y + 46.0f), t.textMuted, subs[i],
                  9.0f, monoFont());
@@ -695,6 +706,11 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
         }
         if (hovered && !active)
             dl->AddRect(pmin, pmax, t.borderStrong, 3.0f, 0, 1.0f);
+        if (i == 2 && chain3Overflow && hovered) {
+            ImGui::SetTooltip("Incoming notes exceed Max Voices (%d) — increase Max Voices "
+                              "to avoid voice stealing",
+                              chain3MaxV);
+        }
 
         bool toggleClicked = false;
         if (i == 1)

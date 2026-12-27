@@ -455,7 +455,8 @@ static void test_f4_poly_expressivity(void)
     float* pout[2] = { outL, outR };
     PL_Instance* inst = pl_instance_create();
     PL_ParamBlock b;
-    PL_MidiInEvent evs[18];
+    PL_MidiInEvent evs[18] = {0};
+
     PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
     int no = 0, step, i, viol;
     double sumSq = 0.0;
@@ -574,7 +575,8 @@ static void test_f6_live_split_and_short_fft_swap(void)
     PL_ParamBlock b;
     PL_Instance* inst = pl_instance_create();
     PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
-    PL_MidiInEvent evOn;
+    PL_MidiInEvent evOn = {0};
+
     float inL[PF_BLK], inR[PF_BLK], outL[PF_BLK], outR[PF_BLK];
     const float* pin[2] = { inL, inR };
     float* pout[2] = { outL, outR };

@@ -53,6 +53,8 @@
 #define PL_AT_SMOOTH_MS    ( 20.0f )
 #define PL_EXPR_SMOOTH_MS  ( 18.0f )
 #define PL_AT_VOL_BOOST    ( 1.41421356f )
+/* WP-87b: time constant of the per-voice tuning smoother (frame rate). */
+#define PL_EXPR_TUNE_SMOOTH_MS (5.0f)
 
 struct PL_VoicePool {
     double sampleRate;
@@ -115,6 +117,7 @@ struct PL_VoicePool {
     PL_ATOMIC_FLOAT channelPressure;/* 0..1 */
     float  atCoef;                 /* 1-Pol-Koeffizient Aftertouch (~20 ms) */
     float  exprCoef;               /* 1-Pol-Koeffizient Gain (~18 ms) */
+    float exprTuneCoef; /* WP-87b: 1-Pol-Koeffizient Tuning (5 ms) */
     /* WP-114: Per-Voice-ADSR (atomare Spiegel + Audio-Thread-Cache). */
     PL_ATOMIC_FLOAT envAttackMs;
     PL_ATOMIC_FLOAT envDecayMs;
@@ -163,5 +166,10 @@ void pl_vp_recent_invalidate_note(PL_VoicePool* pool, int note);
 void pl_vp_recent_new_cluster(PL_VoicePool* pool);
 float pl_vp_find_portamento_start_factor(PL_VoicePool* pool, int newNote, float targetFactor, float* srcMidiOut);
 int pl_vp_note_on_vel_ex(PL_VoicePool* pool, int note, int velocity, float factor, int* reusedOut);
+int pl_vp_note_on_vel_id_ex(PL_VoicePool* pool, int note, int velocity, float factor, int channel,
+                            int32_t noteId, float initTuneSemis, int* reusedOut);
+void pl_vp_clear_voice_identity(PL_Voice* vo);
+int pl_vp_voice_matches_id(const PL_Voice* vo, int note, int channel, int32_t noteId);
+int pl_vp_voice_pending_matches_id(const PL_Voice* vo, int note, int channel, int32_t noteId);
 
 #endif /* PL_VOICE_POOL_INTERNAL_H_INCLUDED */

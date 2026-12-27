@@ -139,6 +139,9 @@ PL_Instance* pl_instance_create(void)
     atomic_init(&s->uiBend14, 8192);
     atomic_init(&s->uiMidiOutActiveVoices, 0);
     atomic_init(&s->uiMidiOutClippedVoices, 0);
+    atomic_init(&s->uiMidiInHeldVoices, 0);
+    atomic_init(&s->uiVoiceLimitOverflow, 0);
+    atomic_init(&s->uiMpeInZoneActive, 0);
     atomic_init(&s->uiLatency, 0);
     atomic_init(&s->uiPlayedNote, -1);
     atomic_init(&s->uiRefF0, 0.0f);
@@ -231,6 +234,7 @@ PL_Instance* pl_instance_create(void)
     atomic_init(&s->det2Runs, 0ull);
     atomic_init(&s->reftRuns, 0ull);
     s->monoPolyPlayedNote = -1;
+    pl_inst_clear_mpe_input_state(s);
 
     return s;
 }
@@ -437,6 +441,7 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
         pl_midi_delay_clear(s->midiDelay);
 
     pl_inst_clear_poly_keys(s);
+    pl_inst_clear_mpe_input_state(s);
     s->polySounding = 0;
     s->polySustainDown = 0;
     /* WP-46 Schritt 3/5: Haltenote wird beim ersten FREE-/REFERENCE-Block neu
@@ -877,6 +882,10 @@ void pl_instance_get_ui(const PL_Instance* s, PL_UiState* out)
             atomic_load_explicit(&s->uiMidiOutActiveVoices, memory_order_relaxed);
         out->midiOutClippedVoices =
             atomic_load_explicit(&s->uiMidiOutClippedVoices, memory_order_relaxed);
+        out->midiInHeldVoices = atomic_load_explicit(&s->uiMidiInHeldVoices, memory_order_relaxed);
+        out->voiceLimitOverflow =
+            atomic_load_explicit(&s->uiVoiceLimitOverflow, memory_order_relaxed);
+        out->mpeInZoneActive = atomic_load_explicit(&s->uiMpeInZoneActive, memory_order_relaxed);
         out->playedNote      = atomic_load_explicit(&s->uiPlayedNote, memory_order_relaxed);
         out->effectiveFactor = atomic_load_explicit(&s->uiEffectiveFactor, memory_order_relaxed);
         out->activeVoices    = atomic_load_explicit(&s->uiActiveVoices, memory_order_relaxed);

@@ -88,6 +88,19 @@ typedef struct {
     _Atomic unsigned applies;    /* Anzahl tatsaechlicher Anwendungen        */
 } PL_RequestSlot;
 
+/* WP-87b: fixed-size active MIDI/MPE/CLAP note tracking (32 slots so held > 16
+ * is measured accurately for the Max-Voices overflow warning). */
+#define PL_INST_MAX_TRACKED_NOTES (32)
+
+typedef struct
+{
+    int active; /* 1 = held or sustained */
+    int keyDown; /* 1 = key physically down, 0 = held by sustain */
+    int note; /* 0..127 */
+    int channel; /* 0 = legacy, 1..16 = MPE/CLAP channel */
+    int32_t noteId; /* 0 = none, >0 = CLAP note_id + 1 */
+} PL_TrackedMidiNote;
+
 struct PL_Instance {
     _Atomic int prepared;
     double sampleRate;
@@ -120,6 +133,25 @@ struct PL_Instance {
     int  polySustained[128];
     int  polySounding;
     int  polySustainDown;
+
+    /* WP-87b: Multi-instance active MIDI/MPE/CLAP note tracking. */
+    PL_TrackedMidiNote polyTracked[PL_INST_MAX_TRACKED_NOTES];
+    int polyTrackedCount;
+
+    /* WP-87b: MIDI MPE Lower/Upper Zone RPN parser (MCM RPN 6 + RPN 0). */
+    int mpeRpnMsb[17]; /* last CC101 per channel 1..16 (-1 = none) */
+    int mpeRpnLsb[17]; /* last CC100 per channel 1..16 (-1 = none) */
+    int mpeLowerMembers; /* 0 = off, 1..15 = member channels 2..(1+N) */
+    int mpeUpperMembers; /* 0 = off, 1..15 = member channels (16-N)..15 */
+    int mpeMemberBendRange; /* semitones, default 48 (updated by RPN 0) */
+    float mpeChanPendingBend[17]; /* pending MPE member bend (semitones) before Note-On */
+
+    /* WP-87b: Overflow warning hold timer (audio-thread only) + UI atomics. */
+    float voiceOverflowHoldSec;
+    int voiceOverflowPeakExcess;
+    _Atomic int uiMidiInHeldVoices;
+    _Atomic int uiVoiceLimitOverflow;
+    _Atomic int uiMpeInZoneActive;
 
     /* WP-46 Schritt 4: zuletzt gespielte Note im MIDI_MONO-Polypfad. Seit
      * WP-49 ist das zugleich die klingende Note des Notenstapels (oberster
@@ -362,6 +394,7 @@ void pl_inst_reset_ui_humanize_atomics(PL_Instance* s);
 
 int  pl_inst_req_pending(const PL_Instance* s, PL_RequestCat cat);
 void pl_inst_req_set(PL_Instance* s, PL_RequestCat cat, int a, int b);
+void pl_inst_clear_mpe_input_state(PL_Instance* s);
 int  pl_inst_current_fft_size(PL_Instance* s);
 int  pl_inst_current_osamp(PL_Instance* s);
 void pl_inst_request_engine_from_params(PL_Instance* s);

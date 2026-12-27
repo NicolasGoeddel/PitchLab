@@ -367,6 +367,16 @@ void  pl_poly_engine_get_wsola_resync(const PL_PolyEngine* eng,
 int   pl_poly_engine_note_on(PL_PolyEngine* eng, int note, int velocity);
 void  pl_poly_engine_note_off(PL_PolyEngine* eng, int note);
 void  pl_poly_engine_all_notes_off(PL_PolyEngine* eng);
+/* WP-87b: channel / noteId-scoped note, release and expression events.
+ * With channel == 0 && noteId == 0 && initTuneSemis == 0 they are exact
+ * legacy-equivalent. Allocation-/lock-free, audio thread. */
+int pl_poly_engine_note_on_expr(PL_PolyEngine* eng, int note, int velocity, int channel,
+                                int32_t noteId, float initTuneSemis);
+void pl_poly_engine_note_off_expr(PL_PolyEngine* eng, int note, int channel, int32_t noteId);
+void pl_poly_engine_set_voice_tuning_expr(PL_PolyEngine* eng, int note, int channel, int32_t noteId,
+                                          float tuneSemis, int snapNow);
+void pl_poly_engine_set_voice_pressure_expr(PL_PolyEngine* eng, int note, int channel,
+                                            int32_t noteId, float pressure01);
 
 /* Dauerhaft gehaltene Note ohne eingehendes MIDI-Ereignis (WP-46 Schritt 3,
  * FREE-Pfad). Idempotent: klingt die Note bereits, wird nur der Ziel-Faktor

@@ -135,7 +135,8 @@ static void test_storm_recovery(void)
     float out[OT_MAXBUF];
     const float* inp[1];
     float* outp[1];
-    PL_MidiInEvent evs[200];
+    PL_MidiInEvent evs[PL_INSTANCE_MAX_IN_EVENTS + 80] = {0};
+
     PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
     int nOut = 0;
     int bi, i;
@@ -157,12 +158,13 @@ static void test_storm_recovery(void)
 
     dropped0 = pl_instance_dropped_events(inst, PL_EVENT_MIDI_IN);
 
-    /* Sturm: in EINEM Block 120 Note-On/Off-Events (>64) -> definierter
-     * Ueberlauf. Zusaetzlich ueber weitere Bloecke normale Noten. */
+    /* Sturm: in EINEM Block PL_INSTANCE_MAX_IN_EVENTS + 80 Note-On/Off-Events
+     * (> capacity) -> definierter Ueberlauf. Zusaetzlich ueber weitere Bloecke
+     * normale Noten. */
     for (bi = 0; bi < 4; bi++) {
         int n = 0;
         if (bi == 0) {
-            for (i = 0; i < 60; i++) {
+            for (i = 0; i < (PL_INSTANCE_MAX_IN_EVENTS + 80) / 2; i++) {
                 evs[n].sampleOffset = (i * 2) % block;
                 evs[n].type = PL_MIDIIN_NOTE_ON;
                 evs[n].channel = 1;
@@ -388,7 +390,8 @@ static int render_hash(int block, int withEvents, uint64_t* outHash,
 
     while (pos < nSamples) {
         int n = (nSamples - pos < block) ? (nSamples - pos) : block;
-        PL_MidiInEvent evs[3];
+        PL_MidiInEvent evs[3] = {0};
+
         int nev = 0;
         int i;
 
@@ -517,7 +520,8 @@ static void test_chunk_and_state_nan(void)
     float out[OT_MAXBUF];
     const float* inp[1];
     float* outp[1];
-    PL_MidiInEvent evs[3];
+    PL_MidiInEvent evs[3] = {0};
+
     PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
     int nOut = 0;
     int i;
