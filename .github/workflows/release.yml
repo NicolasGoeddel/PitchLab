@@ -95,7 +95,9 @@ jobs:
             libdbus-1-dev \
             libasound2-dev \
             libjack-jackd2-dev \
-            pkg-config
+            pkg-config \
+            xvfb \
+            unzip
 
       - name: Setup MSYS2 UCRT64
         if: runner.os == 'Windows'
@@ -241,8 +243,164 @@ jobs:
           else
             TYPE="aumf"
           fi
-          echo "=== auval -v $TYPE PitL Plab ==="
-          auval -v "$TYPE" PitL Plab
+          echo "=== auval -strict -v $TYPE PitL Plab ==="
+          auval -strict -v "$TYPE" PitL Plab
+
+      - name: Cache clap-validator 0.4.1
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.os == 'Windows' && '~/.cargo/bin/clap-validator.exe' || '~/.cargo/bin/clap-validator' }}
+          key: clap-validator-0.4.1-${{ matrix.platform }}
+
+      - name: Install clap-validator 0.4.1 (Linux/macOS, on cache miss)
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          # Pin CARGO_HOME to the user cache path so the cached binary lands
+          # exactly at ~/.cargo/bin regardless of the runner's CARGO_HOME.
+          export CARGO_HOME="$HOME/.cargo"
+          if [ ! -x "$CARGO_HOME/bin/clap-validator" ]; then
+            if ! command -v cargo >/dev/null 2>&1; then
+              if [ "$RUNNER_OS" = "Linux" ]; then
+                sudo apt-get update
+                sudo apt-get install -y --no-install-recommends cargo rustc
+              else
+                echo "ERROR: cargo not found on $RUNNER_OS" >&2
+                exit 1
+              fi
+            fi
+            cargo install --locked \
+              --git https://github.com/free-audio/clap-validator \
+              --tag 0.4.1 \
+              clap-validator
+          fi
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+          test -x "$CARGO_HOME/bin/clap-validator"
+
+      - name: Install clap-validator 0.4.1 (Windows, on cache miss)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $cargoHome = Join-Path $env:USERPROFILE ".cargo"
+          $env:CARGO_HOME = $cargoHome
+          $cargoBin = Join-Path $cargoHome "bin"
+          $exe = Join-Path $cargoBin "clap-validator.exe"
+          if (-not (Test-Path $exe)) {
+            cargo install --locked --git https://github.com/free-audio/clap-validator --tag 0.4.1 clap-validator
+            if ($LASTEXITCODE -ne 0) { throw "cargo install clap-validator failed (exit $LASTEXITCODE)" }
+          }
+          if (-not (Test-Path $exe)) { throw "clap-validator.exe was not installed to $cargoBin" }
+          Add-Content -Path $env:GITHUB_PATH -Value $cargoBin -Encoding UTF8
+
+      - name: Cache pluginval v2.0.0-beta3
+        if: matrix.platform != 'linux-arm64'
+        uses: actions/cache@v5
+        with:
+          path: tmp/tools/pluginval
+          key: pluginval-v2.0.0-beta3-${{ matrix.platform }}
+
+      - name: Download pluginval (macOS)
+        if: matrix.platform == 'macos-universal'
+        run: |
+          set -euo pipefail
+          mkdir -p tmp/tools/pluginval
+          if [ ! -x tmp/tools/pluginval/pluginval.app/Contents/MacOS/pluginval ]; then
+            curl -fL -o tmp/tools/pluginval_macOS.zip \
+              "https://github.com/Tracktion/pluginval/releases/download/v2.0.0-beta3/pluginval_macOS.zip"
+            unzip -o -q tmp/tools/pluginval_macOS.zip -d tmp/tools/pluginval
+            xattr -dr com.apple.quarantine tmp/tools/pluginval/pluginval.app 2>/dev/null || true
+            chmod +x tmp/tools/pluginval/pluginval.app/Contents/MacOS/pluginval
+          fi
+          PLUGINVAL_BIN=""
+          for cand in \
+            tmp/tools/pluginval/pluginval.app/Contents/MacOS/pluginval \
+            tmp/tools/pluginval/pluginval; do
+            if [ -x "$cand" ]; then
+              PLUGINVAL_BIN="$cand"
+              break
+            fi
+          done
+          if [ -z "$PLUGINVAL_BIN" ]; then
+            echo "ERROR: pluginval executable not found after extraction" >&2
+            exit 1
+          fi
+          echo "PLUGINVAL_BIN=$PLUGINVAL_BIN" >> "$GITHUB_ENV"
+
+      - name: Download pluginval (Windows)
+        if: matrix.platform == 'windows-x86_64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
+          New-Item -ItemType Directory -Force -Path "tmp/tools/pluginval" | Out-Null
+          $exe = Get-ChildItem -Path "tmp/tools/pluginval" -Recurse -Filter "pluginval.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) {
+            $zip = "tmp/tools/pluginval_Windows.zip"
+            Invoke-WebRequest -Uri "https://github.com/Tracktion/pluginval/releases/download/v2.0.0-beta3/pluginval_Windows.zip" -OutFile $zip
+            Expand-Archive -Path $zip -DestinationPath "tmp/tools/pluginval" -Force
+            $exe = Get-ChildItem -Path "tmp/tools/pluginval" -Recurse -Filter "pluginval.exe" | Select-Object -First 1
+          }
+          if (-not $exe) { throw "pluginval.exe not found in tmp/tools/pluginval" }
+          Add-Content -Path $env:GITHUB_ENV -Value "PLUGINVAL_BIN=$($exe.FullName)" -Encoding UTF8
+
+      - name: Validate plugins (Linux x86_64)
+        if: matrix.platform == 'linux-x86_64'
+        run: |
+          set -euo pipefail
+          ./scripts/validate_plugins.sh \
+            --download-pluginval \
+            --build-dir build-release \
+            --report-dir validation-report
+
+      - name: Validate CLAP plugin (Linux arm64)
+        if: matrix.platform == 'linux-arm64'
+        run: |
+          set -euo pipefail
+          test -e build-release/bin/PitchLab.clap
+          clap-validator validate --only-failed build-release/bin/PitchLab.clap
+
+      - name: Validate plugins (Windows)
+        if: matrix.platform == 'windows-x86_64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $clap = "build-release\bin\PitchLab.clap"
+          $vst3 = "build-release\bin\PitchLab.vst3"
+          if (-not (Test-Path $clap)) { throw "CLAP artefact missing: $clap" }
+          if (-not (Test-Path $vst3)) { throw "VST3 artefact missing: $vst3" }
+          if (-not $env:PLUGINVAL_BIN -or -not (Test-Path $env:PLUGINVAL_BIN)) { throw "pluginval.exe not found" }
+          & clap-validator validate --only-failed $clap
+          if ($LASTEXITCODE -ne 0) { throw "clap-validator failed (exit $LASTEXITCODE)" }
+          & $env:PLUGINVAL_BIN validate `
+            --strictness-level 5 `
+            --skip-gui-tests `
+            --timeout-ms 120000 `
+            $vst3
+          if ($LASTEXITCODE -ne 0) { throw "pluginval VST3 failed (exit $LASTEXITCODE)" }
+
+      - name: Validate macOS plugins (CLAP + pluginval VST3 & AU)
+        if: matrix.platform == 'macos-universal'
+        run: |
+          set -euo pipefail
+          CLAP="build-release/bin/PitchLab.clap"
+          VST3="build-release/bin/PitchLab.vst3"
+          AU="$HOME/Library/Audio/Plug-Ins/Components/PitchLab.component"
+          if [ ! -e "$CLAP" ]; then echo "ERROR: $CLAP was not built" >&2; exit 1; fi
+          if [ ! -e "$VST3" ]; then echo "ERROR: $VST3 was not built" >&2; exit 1; fi
+          if [ ! -d "$AU" ]; then echo "ERROR: $AU is not installed" >&2; exit 1; fi
+          if [ ! -x "$PLUGINVAL_BIN" ]; then echo "ERROR: pluginval not executable: $PLUGINVAL_BIN" >&2; exit 1; fi
+          clap-validator validate --only-failed "$CLAP"
+          "$PLUGINVAL_BIN" validate \
+            --strictness-level 5 \
+            --skip-gui-tests \
+            --timeout-ms 120000 \
+            "$VST3"
+          "$PLUGINVAL_BIN" validate \
+            --strictness-level 5 \
+            --skip-gui-tests \
+            --timeout-ms 120000 \
+            "$AU"
 
       - name: Package (Linux)
         if: runner.os == 'Linux'

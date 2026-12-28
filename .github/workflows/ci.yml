@@ -54,7 +54,9 @@ jobs:
             libdbus-1-dev \
             libasound2-dev \
             libjack-jackd2-dev \
-            pkg-config
+            pkg-config \
+            xvfb \
+            unzip
 
       - name: Build plugins (CLAP, LV2, VST3, Standalone)
         run: make
@@ -63,6 +65,99 @@ jobs:
         run: |
           make test
           make test-dpf
+
+      - name: Cache clap-validator 0.4.1
+        uses: actions/cache@v5
+        with:
+          path: ~/.cargo/bin/clap-validator
+          key: clap-validator-0.4.1-linux-x86_64
+
+      - name: Cache pluginval v2.0.0-beta3
+        uses: actions/cache@v5
+        with:
+          path: tmp/tools/pluginval
+          key: pluginval-v2.0.0-beta3-linux-x86_64
+
+      - name: Install clap-validator 0.4.1 (on cache miss)
+        run: |
+          set -euo pipefail
+          # Pin CARGO_HOME to the user cache path so the cached binary lands
+          # exactly at ~/.cargo/bin regardless of the runner's CARGO_HOME.
+          export CARGO_HOME="$HOME/.cargo"
+          if [ ! -x "$CARGO_HOME/bin/clap-validator" ]; then
+            cargo install --locked --git https://github.com/free-audio/clap-validator --tag 0.4.1 clap-validator
+          fi
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+          test -x "$CARGO_HOME/bin/clap-validator"
+
+      - name: Validate plugins (CLAP + VST3 Level 5)
+        run: |
+          ./scripts/validate_plugins.sh \
+            --download-pluginval \
+            --build-dir build-dpf \
+            --report-dir validation-report
+
+      - name: Publish Linux validation summary
+        if: always()
+        run: |
+          if [ -f validation-report/summary.tsv ]; then
+            {
+              echo "## Plugin Validation (Linux x86_64)"
+              echo ""
+              echo "| Step | Exit | Time |"
+              echo "|---|---:|---:|"
+              while IFS=$'\t' read -r step rc dt; do
+                echo "| \`$step\` | $rc | $dt |"
+              done < validation-report/summary.tsv
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload validation reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: validation-linux-ci
+          path: validation-report/
+          retention-days: 14
+
+  sanitizers:
+    name: Core Sanitizers (ASan/UBSan + TSan)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Build & test C11 core (ASan + UBSan)
+        run: |
+          SAN_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g -O1"
+          cmake -S . -B build-ci-asan \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DPL_WITH_DPF=OFF \
+            -DPL_ENABLE_FORMANT_NN=ON \
+            -DPL_BUILD_TESTS=ON \
+            -DPL_RT_CHECK=OFF \
+            -DCMAKE_C_FLAGS="$SAN_FLAGS" \
+            -DCMAKE_CXX_FLAGS="$SAN_FLAGS" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          cmake --build build-ci-asan --parallel
+          ctest --test-dir build-ci-asan -L core --parallel "$(nproc)" --output-on-failure
+
+      - name: Build & test C11 core (TSan + race stress)
+        env:
+          PL_RACE_STRESS: "1"
+        run: |
+          TSAN_FLAGS="-fsanitize=thread -fno-omit-frame-pointer -g -O1"
+          cmake -S . -B build-ci-tsan \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DPL_WITH_DPF=OFF \
+            -DPL_ENABLE_FORMANT_NN=ON \
+            -DPL_BUILD_TESTS=ON \
+            -DPL_RT_CHECK=OFF \
+            -DCMAKE_C_FLAGS="$TSAN_FLAGS" \
+            -DCMAKE_CXX_FLAGS="$TSAN_FLAGS" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"
+          cmake --build build-ci-tsan --parallel
+          ctest --test-dir build-ci-tsan -L core --parallel "$(nproc)" --output-on-failure
 
   coverage:
     name: Code Coverage (C11 Core)
