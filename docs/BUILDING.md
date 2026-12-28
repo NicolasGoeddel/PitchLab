@@ -27,6 +27,7 @@ make debug           # Debug build -> build-dpf-debug/
 make test            # Build with PL_BUILD_TESTS=ON and run ctest -L core (build-core/)
 make test NN=0       # Run core tests without neural formant mapping
 make test-dpf        # Run dpf_adapter, dpf_presets, dpf_viz under ASan/UBSan
+make test-rtsan      # Run core tests under Clang RealtimeSanitizer (RTSan)
 make validate        # Validate CLAP (clap-validator) and VST3 (pluginval L5 headless)
 make validate-strict # Strict validation: CLAP fuzz + VST3 L10 + VST3 L5 GUI (Xvfb)
 make install         # Install CLAP/VST3/LV2/Standalone into $(DESTDIR)$(INSTALL_*)
@@ -50,6 +51,7 @@ At configure time, CMake automatically writes `build*/generated/pl_buildinfo.h` 
 | `IMGUI_PATH` | `third_party/imgui` | Override path to the Dear ImGui submodule. |
 | `PL_ENABLE_FORMANT_NN` | `OFF` | Enables neural formant mapping in the LPC path (`make` and `make test` set this via `NN=1` by default). |
 | `PL_ENABLE_COVERAGE` | `OFF` | Instruments core C11 targets with `--coverage -g` for `gcov`/`gcovr` reports (use with `-DCMAKE_BUILD_TYPE=Release -DPL_RT_CHECK=OFF`). |
+| `PL_ENABLE_RTSAN` | `OFF` | Enables Clang RealtimeSanitizer (`-fsanitize=realtime`) on annotated audio entry points (`PL_RT_NONBLOCKING`). Requires Clang >= 20 or AppleClang >= 17; forces `PL_RT_CHECK=OFF`. |
 | `PL_ENABLE_ENGINE_STABILITY_TEST` | `OFF` | Enables the slow long-run stability test (`pl_engine_stability_test`, label `slow`). |
 
 ### Direct CMake Examples
@@ -127,6 +129,8 @@ cmake --build build-tsan --target pl_lifecycle_test pl_poly_test \
 ```
 
 Use `-DPL_RT_CHECK=OFF` when running `rt_guard` or `load_profile` under sanitizers (the default `ON` uses GNU `ld --wrap` on Linux/ELF to trap audio-thread allocations).
+
+For real-time safety verification, `make test-rtsan` builds the full core test suite in `build-rtsan/` using Clang >= 20 (or AppleClang >= 17) with `-DPL_ENABLE_RTSAN=ON -DPL_RT_CHECK=OFF` and runs `ctest -L core` with RTSan active on `PL_RT_NONBLOCKING` audio entry points.
 
 ## Code Coverage & Formatting
 

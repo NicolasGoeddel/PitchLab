@@ -1,9 +1,13 @@
 # PitchLab
 
 [![CI](https://github.com/NicolasGoeddel/PitchLab/actions/workflows/ci.yml/badge.svg)](https://github.com/NicolasGoeddel/PitchLab/actions/workflows/ci.yml)
+[![Plugin Validation](https://github.com/NicolasGoeddel/PitchLab/actions/workflows/plugin-validation.yml/badge.svg)](https://github.com/NicolasGoeddel/PitchLab/actions/workflows/plugin-validation.yml)
 [![Release](https://img.shields.io/github/v/release/NicolasGoeddel/PitchLab)](https://github.com/NicolasGoeddel/PitchLab/releases)
 [![License: AGPLv3](https://img.shields.io/badge/License-AGPLv3-blue.svg)](LICENSE)
 [![Formats](https://img.shields.io/badge/Formats-AU%20%7C%20CLAP%20%7C%20LV2%20%7C%20VST3%20%7C%20Standalone-informational)](#download--install)
+[![VST3](https://img.shields.io/badge/VST3-pluginval%20%E2%89%A55-brightgreen)](#validation--quality)
+[![CLAP](https://img.shields.io/badge/CLAP-clap--validator-brightgreen)](#validation--quality)
+[![AU](https://img.shields.io/badge/AU-auval%20--strict-brightgreen)](#validation--quality)
 
 Real-time pitch-shifting, vocal harmonizing, and audio-to-MIDI audio plugin (**AU**, **CLAP**, **LV2**, **VST3**, and **Standalone**) for **Linux** (x86_64 & ARM64 / Raspberry Pi), **Windows** (x86_64), and **macOS** (Universal: Apple Silicon & Intel).  
 Built around a host-neutral, real-time-safe **pure C11** DSP core with a lightweight **DPF + Dear ImGui** interface.
@@ -120,6 +124,16 @@ make install
 ```
 
 Build outputs are written to `build-dpf/bin/` (`PitchLab.clap`, `PitchLab.lv2`, `PitchLab.vst3`, and the `PitchLab` standalone executable).
+
+## Validation & Quality
+
+- **VST3 (Linux, Windows, macOS):** Validated via `Tracktion/pluginval` (strictness ≥ 5 in CI and release gates, including Steinberg's built-in VST3 validator; strictness 10 + headless Xvfb GUI tests locally).
+- **CLAP (Linux x86_64/ARM64, Windows, macOS):** Validated via `free-audio/clap-validator` in CI and release gates, plus local multi-process fuzzing (`make validate-strict`).
+- **Audio Unit (macOS):** Verified with Apple `auval -strict` (`aumf PitL Plab`) and `pluginval`.
+- **Real-Time & Memory Safety:** Automated CI runs of **ASan/UBSan** and **TSan** (`PL_RACE_STRESS=1`) over the C11 core, link-time audio-thread allocation trapping (`PL_RT_CHECK`), and opt-in **Clang RTSan** (`make test-rtsan`).
+- **DSP Regression Suite:** 116+ deterministic headless tests covering multi-sample-rate (44.1–192 kHz), variable block sizes (1–1024), dry/wet alignment, mono-sum coherence, NaN/Inf/subnormal hardening, and state/parameter contracts.
+
+See [Building & Testing](docs/BUILDING.md) for local commands (`make test`, `make test-dpf`, `make test-rtsan`, `make validate`, `make validate-strict`).
 
 ## Documentation
 
