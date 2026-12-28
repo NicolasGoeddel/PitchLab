@@ -8,6 +8,33 @@
 
 ---
 
+## Plugin-Validierung, CLAP-ABI-Fixes, CI-Sanitizer & Clang RTSan (2026-12-28) ✅️
+
+Umgesetzt in 5 Phasen (Phasen 1–5B: `f1c5f41`, `04461df`, `aebeb56`, `e4e50c8`, `4e05ef2`, `e4274f4`, `bc5ad7a`; per Fast-Forward nach `main` gemergt, alle Feature-Branches aufgeräumt). **0 Parameteränderungen** (`106` Host-Parameter), **0 Änderungen an `third_party/`** und **0 Audio-Baseline-Diffs**.
+
+**Umfang:**
+- **CLAP-ABI-Fixes & Fuzz-Bugfixes (`f1c5f41`, `hosts/dpf/DpfClapNoteExprBridge.cpp`, `src/dsp/pl_voice_pool_unison.c`, `tests/dpf_adapter_test.cpp`):**
+  - `CLAP_EXT_NOTE_PORTS` / `supported_dialects()` von `create_plugin()` nach `bridgeInit()` verschoben (behob 31/31 Einstiegsfehler in `clap-validator`).
+  - Sicherer `clap_host_t`-Proxy für alle 5 von DPF abgefragten Host-Extensions (`params`, `thread-check`, `latency`, `gui`, `timer-support`), der `clap_host_latency::changed()` strikt auf `bridgeActivate()` begrenzt (behob 27 `Must only be called within 'clap_plugin::activate'`-Verstöße).
+  - `CLAP_EXT_STATE` `BufferedIStreamCtx`-Wrapper koalesziert Short-Reads vor DPFs `stateLoad()` (behob `state-reproducibility-buffered` + 6 Fuzz-Seeds).
+  - Echte **Audio-Thread-Endlosschleife** in `pl_voice_pool_reconcile_unison()` über `clap-validator fuzz` + `gdb`-Backtrace aufgedeckt und behoben (`any = 0; break;` bei `bestV < 0`).
+  - Regressionstests `DPF24e3` (0 Host-Callbacks vor `init()`) und `DPF24e4` (0 `latency->changed()` außerhalb von `activate()`).
+- **Lokales Validierungs-Tooling (`04461df`, `scripts/validate_plugins.sh`, `Makefile`, `docs/BUILDING.md`):** POSIX-Skript mit gepinntem `Tracktion/pluginval v2.0.0-beta3` (SHA-256-Prüfung, Xvfb `:110+`) + `free-audio/clap-validator 0.4.1`, `make validate` (CLAP + VST3 Level 5) und `make validate-strict` (CLAP-Fuzz + VST3 Level 10 + Level 5 GUI).
+- **GitHub Actions CI, Sanitizer & 3-OS-Gates (`aebeb56`, `e4e50c8`, `4e05ef2`):**
+  - `.github/workflows/ci.yml`: neuer `sanitizers`-Job (ASan/UBSan + TSan mit `PL_RACE_STRESS=1` über den C11-Kern), Linux-CLAP/VST3-Validierung im `dpf`-Job (`actions/cache@v5`, Node 24), `.clang-format-ignore` für handausgerichtete `src/core/pl_params.c` + sichtbare Diff-Ausgabe im Format-Check.
+  - `.github/workflows/plugin-validation.yml`: Cross-Platform-Validierungs-Workflow (Linux x86_64, Windows x86_64, macOS `macos-26-intel` inkl. `auval -strict -v aumf PitL Plab` und `pluginval` VST3 & AU; `paths:`-Filter für `push: [main]`, wöchentlicher Cron + `workflow_dispatch`).
+  - `.github/workflows/release.yml`: harte Validierungs-Gates vor `Package` auf allen 4 Release-Targets (Linux x86_64/ARM64, Windows x86_64, macOS Universal inkl. `auval -strict`).
+- **Clang RTSan, DSP-Härtung & README-Badges (`e4274f4`, `bc5ad7a`, `CMakeLists.txt`, `Makefile`, `src/core/pl_instance*`, `hosts/dpf/PitchLabDpfPlugin.*`, `tests/overload_test.c`, `tests/mixer_test.c`, `README.md`):**
+  - Opt-in `-DPL_ENABLE_RTSAN=ON` (`make test-rtsan`, Clang >= 20 / AppleClang >= 17) mit `PL_RT_NONBLOCKING` auf `pl_instance_begin_block`, `pl_instance_process` und `PitchLabDpfPlugin::processCore` (Scharfschaltung per `malloc`-Probe bewiesen; **0 RTSan-Verstöße** über alle 116 Core-Tests).
+  - `O6.subnormals` in `tests/overload_test.c` (alle 5 Motoren mit abgeschaltetem SSE-FTZ/DAZ: **0 Subnormals, 0 NaN/Inf**) und `X8.mono_sum` in `tests/mixer_test.c` (50 % / 100 % Wet Stereo-Spread-Monokompatibilität).
+  - Live-Badge `Plugin Validation` + Format-Badges (`VST3 pluginval ≥5`, `CLAP clap-validator`, `AU auval -strict`) und Abschnitt `Validation & Quality` in `README.md`.
+
+**Verifikation (2026-12-28):**
+- Lokal: `make` clean, `make test` (**116/116 PASS**), `make test-dpf` ASan/UBSan (**3/3 PASS**), `make test-rtsan` Clang 23 RTSan (**116/116 PASS**), `make validate` (**CLAP 35/0 + VST3 L5 17/0 PASS**), `make validate-strict` (**VST3 L10 25/0 + L5-GUI 21/0 + CLAP-Fuzz 2m 0 Fehler**).
+- GitHub Actions: `CI` (**5/5 GRÜN** inkl. `Core Sanitizers` & `Format Check`), 4-Plattform-`Release`-Dry-Run (`52384394574`, **6/6 GRÜN** über Linux x86_64/ARM64, Windows x86_64 und macOS Universal).
+
+---
+
 ## WP-87b — MPE- & Native CLAP Note Expression Input + Bitwig-Round-Trip (2026-12-28) ✅️
 
 Umgesetzt auf `feat/wp87b-mpe-clap-in` (`e0bca28`, `344cf44`; per Fast-Forward nach `main` gemergt, Branch geschlossen). **1 neuer Host-Parameter am Tabellenende** (`105 → 106`: `mpeInMode`), `tests/baseline/params_golden.txt` um genau Zeile 106 ergänzt (Zeilen 1–105 unverändert); **0 Änderungen** an `third_party/` und `tests/baseline/instance_render.txt`, klassische MIDI-Pfade bit-identisch.
