@@ -201,8 +201,8 @@ private:
 
     /* Audit D2: preallocated staging buffer so the adapter can pass >64 MIDI
      * events in one slice to pl_instance_process() (core priority filter and
-     * overflow accounting). WP-87b: 512 slots; buffer stays off the stack. */
-    std::array<PL_MidiInEvent, 512> midiInStaging_;
+     * overflow accounting). WP-87b: 1024 slots; buffer stays off the stack. */
+    std::array<PL_MidiInEvent, 1024> midiInStaging_;
 
     /* WP-87b: per-block native CLAP input events (audio thread only). */
     const PL_MidiInEvent* clapInEvents_ = nullptr;

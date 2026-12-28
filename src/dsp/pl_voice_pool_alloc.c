@@ -518,6 +518,8 @@ int pl_vp_note_on_vel_id_ex(PL_VoicePool* pool, int note, int velocity, float fa
             pl_vp_reset_all_factors(vo, startFactor);
             /* WP-101b: frische Stimme -> Eingangsblende scharf schalten. */
             vo->inFadePos = 0;
+            /* WP-87b polish: warm shared LPC skips the 200-ms pre-roll. */
+            pl_vp_init_formant_path(pool, vo);
         }
         if (pool->primeSamples > 0 && vo->ranSinceReset) {
             vo->state = PL_VOICE_PRIMING;
@@ -674,6 +676,9 @@ int pl_voice_pool_hold_note(PL_VoicePool* pool, int note, float factor)
             memset(vo->apX1, 0, sizeof(vo->apX1));
             memset(vo->apY1, 0, sizeof(vo->apY1));
             vo->startOrder = ++pool->orderCounter;
+            /* WP-87b polish: fresh FREE/REFERENCE slot starts LPC-direct when
+             * the shared analysis is already warm. */
+            pl_vp_init_formant_path(pool, vo);
         } else if (vo->gain > 1.0f) {
             vo->gain = 1.0f;
         }
@@ -780,6 +785,8 @@ int pl_voice_pool_activate_slot(PL_VoicePool* pool, int voice, int note,
             pl_vp_reset_all_factors(vo, factor);
             /* WP-101b: frische Harmoniestimme -> Eingangsblende scharf. */
             vo->inFadePos = 0;
+            /* WP-87b polish: warm shared LPC skips the 200-ms pre-roll. */
+            pl_vp_init_formant_path(pool, vo);
         }
 
         if (pool->primeSamples > 0 && vo->ranSinceReset) {
@@ -1018,6 +1025,66 @@ void pl_voice_pool_note_off_expr(PL_VoicePool* pool, int note, int channel, int3
         return;
     }
     maxV = pl_vp_effective_max(pool);
+    if (noteId == 0 && channel > 0) {
+        /* Defensive oldest-only release when a wildcard note_id == -1 Note-Off
+         * reaches the voice pool directly (e.g. >32 tracked voices): release
+         * the oldest matching voice (and any unison clones with its identity)
+         * so a freshly started overlapping note on the same key survives. */
+        int bestV = -1;
+        unsigned long long bestOrder = 0ull;
+        for (v = 0; v < maxV; v++) {
+            const PL_Voice* vo = &pool->voices[v];
+            if ((vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING) && !vo->isClone &&
+                pl_vp_voice_matches_id(vo, note, channel, 0)) {
+                if (bestV < 0 || vo->startOrder < bestOrder) {
+                    bestV = v;
+                    bestOrder = vo->startOrder;
+                }
+            }
+        }
+        if (bestV >= 0) {
+            const int32_t targetNid = pool->voices[bestV].voiceNoteId;
+            const int targetNote = pool->voices[bestV].note;
+            for (v = 0; v < maxV; v++) {
+                PL_Voice* vo = &pool->voices[v];
+                const int sameVoice =
+                    (v == bestV) || (vo->isClone && vo->voiceChannel == channel &&
+                                     vo->note == targetNote && vo->voiceNoteId == targetNid);
+                if (sameVoice && (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING)) {
+                    if (!vo->isClone)
+                        pl_vp_recent_record(pool, vo->note,
+                                            (vo->glideCurMidi >= 0.0f) ? vo->glideCurMidi
+                                                                       : (float)vo->note,
+                                            pl_vp_voice_current_factor(pool, v));
+                    vo->releaseAgeMs = 0.0f;
+                    vo->releaseSamples = 0;
+                    pl_vp_begin_release(pool, vo);
+                    vo->state = PL_VOICE_RELEASING;
+                    vo->polyAftertouch = 0.0f;
+                }
+            }
+        } else {
+            for (v = 0; v < maxV; v++) {
+                PL_Voice* vo = &pool->voices[v];
+                if (vo->state == PL_VOICE_STEALING &&
+                    pl_vp_voice_pending_matches_id(vo, note, channel, 0)) {
+                    vo->pendingNote = -1;
+                    vo->pendingIsClone = 0;
+                    vo->pendingUnisonRank = 0;
+                    vo->pendingIsHeldVoice = 0;
+                    vo->pendingVoiceChannel = 0;
+                    vo->pendingVoiceNoteId = 0;
+                    vo->pendingExprTune = 0.0f;
+                    break;
+                }
+            }
+        }
+        if (PL_ATOMIC_LOAD_RLX(&pool->unisonMode) != PL_UNISON_OFF) {
+            pool->unisonFillTimerMs = 0.0f;
+            pool->unisonFillPending = 1;
+        }
+        return;
+    }
     for (v = 0; v < maxV; v++) {
         PL_Voice* vo = &pool->voices[v];
         if ((vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING) &&

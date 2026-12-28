@@ -111,8 +111,10 @@ static void inst_clear_tracked_notes(PL_Instance* s)
         s->polyTracked[i].note = -1;
         s->polyTracked[i].channel = 0;
         s->polyTracked[i].noteId = 0;
+        s->polyTracked[i].order = 0ull;
     }
     s->polyTrackedCount = 0;
+    s->polyTrackedSeq = 0ull;
     for (i = 0; i < 17; ++i)
         s->mpeChanPendingBend[i] = 0.0f;
     s->voiceOverflowHoldSec = 0.0f;
@@ -220,12 +222,61 @@ static PL_TrackedMidiNote* inst_tracked_find(PL_Instance* s, int note, int chann
     return NULL;
 }
 
+/* WP-87b polish: release lookup supporting CLAP wildcard note_id == -1
+ * (noteId == 0). Matches exact noteId first, otherwise picks the OLDEST active
+ * entry on (channel, note) — including entries originally started with a CLAP
+ * noteId > 0 — so overlapping same-key notes (bar 10.2 -> 10.3) release ONLY
+ * the older note and never leak zombie entries in polyTracked[]. */
+static PL_TrackedMidiNote* inst_tracked_find_for_release(PL_Instance* s, int note, int channel,
+                                                         int32_t noteId, int preferKeyDown)
+{
+    int i;
+    PL_TrackedMidiNote* best = NULL;
+
+    if (noteId > 0) {
+        for (i = 0; i < PL_INST_MAX_TRACKED_NOTES; ++i) {
+            PL_TrackedMidiNote* t = &s->polyTracked[i];
+            if (t->active && t->noteId == noteId) return t;
+        }
+        return NULL;
+    }
+
+    /* Pass 1: channel-scoped match (matches both CLAP noteId > 0 and MPE). */
+    if (channel > 0) {
+        for (i = 0; i < PL_INST_MAX_TRACKED_NOTES; ++i) {
+            PL_TrackedMidiNote* t = &s->polyTracked[i];
+            if (!t->active) continue;
+            if (t->channel != channel) continue;
+            if (note >= 0 && t->note != note) continue;
+            if (best == NULL || (preferKeyDown && t->keyDown > best->keyDown) ||
+                ((!preferKeyDown || t->keyDown == best->keyDown) && t->order < best->order)) {
+                best = t;
+            }
+        }
+        if (best != NULL) return best;
+    }
+
+    /* Pass 2: wildcard channel or cross-channel fallback on matching key. */
+    if (note >= 0) {
+        for (i = 0; i < PL_INST_MAX_TRACKED_NOTES; ++i) {
+            PL_TrackedMidiNote* t = &s->polyTracked[i];
+            if (!t->active || t->note != note) continue;
+            if (best == NULL || (preferKeyDown && t->keyDown > best->keyDown) ||
+                ((!preferKeyDown || t->keyDown == best->keyDown) && t->order < best->order)) {
+                best = t;
+            }
+        }
+    }
+    return best;
+}
+
 static PL_TrackedMidiNote* inst_tracked_add(PL_Instance* s, int note, int channel, int32_t noteId)
 {
     PL_TrackedMidiNote* t = inst_tracked_find(s, note, channel, noteId);
     int i;
     if (t != NULL) {
         t->keyDown = 1;
+        t->order = ++s->polyTrackedSeq;
         return t;
     }
     for (i = 0; i < PL_INST_MAX_TRACKED_NOTES; ++i) {
@@ -236,6 +287,7 @@ static PL_TrackedMidiNote* inst_tracked_add(PL_Instance* s, int note, int channe
             t->note = note;
             t->channel = channel;
             t->noteId = noteId;
+            t->order = ++s->polyTrackedSeq;
             s->polyTrackedCount++;
             return t;
         }
@@ -251,6 +303,7 @@ static void inst_tracked_remove(PL_Instance* s, PL_TrackedMidiNote* t)
     t->note = -1;
     t->channel = 0;
     t->noteId = 0;
+    t->order = 0ull;
     if (s->polyTrackedCount > 0) s->polyTrackedCount--;
 }
 
@@ -752,6 +805,7 @@ typedef struct {
     int detOnset;
     int nSel;
     int evDropped;
+    int nonExprDropped;
     int freezeActiveNow;
     int sustainReleaseNeeded;
     int freezeStateNow;
@@ -847,19 +901,55 @@ if (nInEvents <= PL_INSTANCE_MAX_IN_EVENTS) {
     c->nSel = nInEvents;
 } else {
     int k;
-    for (k = 0; k < nInEvents && c->nSel < PL_INSTANCE_MAX_IN_EVENTS; ++k) {
-        if (!inst_midi_in_is_expression(inEvents[k].type)) c->sel[c->nSel++] = inEvents[k];
+    int nExpr = 0;
+    int exprSeen = 0;
+    int rem;
+    /* WP-87b polish: on overflow keep every non-expression event first and
+     * fill the remaining slots with the LATEST expression events (so the
+     * tuning/pressure state at block end survives), then restore ascending
+     * sampleOffset order for the sub-block renderer. */
+    for (k = 0; k < nInEvents; ++k) {
+        if (inst_midi_in_is_expression(inEvents[k].type)) continue;
+        if (c->nSel < PL_INSTANCE_MAX_IN_EVENTS)
+            c->sel[c->nSel++] = inEvents[k];
+        else
+            ++c->nonExprDropped;
     }
-    for (k = 0; k < nInEvents && c->nSel < PL_INSTANCE_MAX_IN_EVENTS; ++k) {
-        if (inst_midi_in_is_expression(inEvents[k].type)) c->sel[c->nSel++] = inEvents[k];
+    for (k = 0; k < nInEvents; ++k) {
+        if (inst_midi_in_is_expression(inEvents[k].type)) ++nExpr;
+    }
+    rem = PL_INSTANCE_MAX_IN_EVENTS - c->nSel;
+    if (rem > 0) {
+        const int skipExpr = (nExpr > rem) ? (nExpr - rem) : 0;
+        for (k = 0; k < nInEvents && c->nSel < PL_INSTANCE_MAX_IN_EVENTS; ++k) {
+            if (!inst_midi_in_is_expression(inEvents[k].type)) continue;
+            if (exprSeen < skipExpr) {
+                ++exprSeen;
+                continue;
+            }
+            c->sel[c->nSel++] = inEvents[k];
+        }
+    }
+    for (k = 1; k < c->nSel; ++k) {
+        const PL_MidiInEvent key = c->sel[k];
+        int j = k - 1;
+        while (j >= 0 && c->sel[j].sampleOffset > key.sampleOffset) {
+            c->sel[j + 1] = c->sel[j];
+            --j;
+        }
+        c->sel[j + 1] = key;
     }
     c->evDropped = nInEvents - c->nSel;
     if (c->evDropped > 0) {
         atomic_fetch_add_explicit(&s->dropped[PL_EVENT_MIDI_IN],
             (unsigned long long)c->evDropped, memory_order_relaxed);
-        c->doPanic = 1;
     }
 }
+
+/* WP-87b polish: a hard panic at block end is only justified when a
+ * NOTE_ON/OFF/Control event was lost. Expression-only drops (dense CLAP/MPE
+ * streams) keep the voices alive with the latest values. */
+if (c->nonExprDropped > 0) c->doPanic = 1;
 
 /* WP-87b: Panic clears per-voice input tracking before this block's events
  * are processed (so Note-Ons in the same block are tracked again). */
@@ -1952,19 +2042,44 @@ static void chunk_mode_fixed_stack(PL_Instance* s, PL_ChunkCtx* c,
     }
 }
 
+/* WP-87b polish: per-event view of the MIDI Poly renderer (type: 1 ON, 2 OFF,
+ * 3 All-Notes-Off, 4 Sustain, 5..8/10..12 expressions, 9 CC, 13 CHOKE). */
+struct PolyEv {
+    int off;
+    int type;
+    int note;
+    int vel;
+    int channel;
+    int32_t noteId;
+    float exprVal;
+};
+
+static int poly_ev_is_expression_type(int ty)
+{
+    return (ty >= 5 && ty <= 8) || (ty >= 10 && ty <= 12);
+}
+
+/* WP-87b polish: 1 if NOTE_OFF/NOTE_CHOKE could refer to the same note/identity
+ * as NOTE_ON. A matching OFF must never be reordered before its ON (zero-length
+ * note protection). CLAP wildcard OFF (noteId == 0) matches by key+channel;
+ * wildcard all-keys OFF (note < 0) blocks every reorder. */
+static int poly_ev_same_identity(const struct PolyEv* on, const struct PolyEv* off)
+{
+    if (off->note < 0) return 1;
+    if (on->noteId > 0 && off->noteId > 0) return (on->noteId == off->noteId) ? 1 : 0;
+    if (on->noteId > 0 && off->noteId == 0)
+        return (on->note == off->note && (off->channel == 0 || on->channel == off->channel)) ? 1
+                                                                                             : 0;
+    return (on->note == off->note &&
+            (on->channel == off->channel || on->channel == 0 || off->channel == 0))
+               ? 1
+               : 0;
+}
+
 static void chunk_mode_midi_poly(PL_Instance* s, PL_ChunkCtx* c,
                                  const float* const* in, float* const* out,
                                  int nOut, int nSamples)
 {
-    struct PolyEv {
-        int off;
-        int type;
-        int note;
-        int vel;
-        int channel;
-        int32_t noteId;
-        float exprVal;
-    };
     struct PolyEv pev[PL_INSTANCE_MAX_IN_EVENTS];
     int npev = 0;
     const int lastOff = pl_inst_max(0, nSamples - 1);
@@ -2044,6 +2159,63 @@ static void chunk_mode_midi_poly(PL_Instance* s, PL_ChunkCtx* c,
             pe->exprVal = e->exprValue;
         }
         ++npev;
+    }
+
+    /* WP-87b polish: stable ascending sampleOffset order (no-op for already
+     * sorted streams, so regular host paths stay bit-identical). */
+    {
+        int i;
+        for (i = 1; i < npev; ++i) {
+            const struct PolyEv key = pev[i];
+            int j = i - 1;
+            while (j >= 0 && pev[j].off > key.off) {
+                pev[j + 1] = pev[j];
+                --j;
+            }
+            pev[j + 1] = key;
+        }
+    }
+    /* WP-87b polish: at the SAME sample offset, process NOTE_OFF/NOTE_CHOKE of
+     * a DIFFERENT identity before NOTE_ON, so a same-sample chord transition
+     * releases the old voice before the new Note-On asks for a slot.
+     * Guards: SUSTAIN (4) and ALL_NOTES_OFF (3) are barriers; an OFF never
+     * crosses an ON that may refer to the same note/identity; expression
+     * events are crossed only when their nearest preceding ON is a different
+     * identity (so ON+expression pairs stay attached). No preceding
+     * different-identity ON -> event order is 100% unchanged. */
+    {
+        int i;
+        for (i = 0; i < npev; ++i) {
+            int j;
+            if (pev[i].type != 2 && pev[i].type != 13) continue;
+            j = i;
+            while (j > 0) {
+                const struct PolyEv* prev = &pev[j - 1];
+                const struct PolyEv* cur = &pev[j];
+                int canSwap = 0;
+                if (prev->off != cur->off) break;
+                if (prev->type == 3 || prev->type == 4) break;
+                if (prev->type == 1) {
+                    if (poly_ev_same_identity(prev, cur)) break;
+                    canSwap = 1;
+                } else if (poly_ev_is_expression_type(prev->type)) {
+                    int b = j - 1;
+                    while (b >= 0 && pev[b].off == cur->off &&
+                           poly_ev_is_expression_type(pev[b].type))
+                        --b;
+                    if (b >= 0 && pev[b].off == cur->off && pev[b].type == 1 &&
+                        !poly_ev_same_identity(&pev[b], cur))
+                        canSwap = 1;
+                }
+                if (!canSwap) break;
+                {
+                    const struct PolyEv tmp = pev[j - 1];
+                    pev[j - 1] = pev[j];
+                    pev[j] = tmp;
+                }
+                --j;
+            }
+        }
     }
 
     {
@@ -2235,51 +2407,79 @@ static void chunk_mode_midi_poly(PL_Instance* s, PL_ChunkCtx* c,
                 } else if (pev[e].type == 2) {
                     const int n = pev[e].note;
                     const int noteIdOn = (pev[e].noteId > 0) ? 1 : 0;
-                    if (!noteIdOn && !isMember) {
-                        if (n >= 0 && n < 128) {
-                            if (s->polySustainDown) {
-                                if (s->polyKeyDown[n]) {
-                                    s->polyKeyDown[n] = 0;
-                                    s->polySustained[n] = 1;
-                                }
-                                {
-                                    PL_TrackedMidiNote* t = inst_tracked_find(s, n, 0, 0);
-                                    if (t != NULL) t->keyDown = 0;
-                                }
-                            } else {
-                                PL_TrackedMidiNote* t = inst_tracked_find(s, n, 0, 0);
-                                if (s->polyKeyDown[n]) {
-                                    s->polyKeyDown[n] = 0;
-                                    s->polySounding--;
-                                } else if (s->polySustained[n]) {
-                                    s->polySustained[n] = 0;
-                                    s->polySounding--;
-                                }
-                                pl_poly_swap_note_off(s->polySwap, n);
-                                inst_tracked_remove(s, t);
+                    if (n < 0 && ch == 0 && !noteIdOn) {
+                        /* CLAP wildcard NOTE_OFF (all channels, all keys). */
+                        pl_poly_swap_all_notes_off(s->polySwap);
+                        pl_inst_clear_poly_keys(s);
+                        inst_clear_tracked_notes(s);
+                        s->polySounding = 0;
+                    } else if (!noteIdOn && !isMember && n >= 0 && n < 128 &&
+                               (s->polyKeyDown[n] || s->polySustained[n])) {
+                        if (s->polySustainDown) {
+                            if (s->polyKeyDown[n]) {
+                                s->polyKeyDown[n] = 0;
+                                s->polySustained[n] = 1;
                             }
+                            {
+                                PL_TrackedMidiNote* t = inst_tracked_find(s, n, 0, 0);
+                                if (t != NULL) t->keyDown = 0;
+                            }
+                        } else {
+                            PL_TrackedMidiNote* t = inst_tracked_find(s, n, 0, 0);
+                            if (s->polyKeyDown[n]) {
+                                s->polyKeyDown[n] = 0;
+                                s->polySounding--;
+                            } else if (s->polySustained[n]) {
+                                s->polySustained[n] = 0;
+                                s->polySounding--;
+                            }
+                            pl_poly_swap_note_off(s->polySwap, n);
+                            inst_tracked_remove(s, t);
                         }
                     } else {
-                        const int scopedCh = noteIdOn ? ch : (isMember ? ch : 0);
-                        const int32_t nid = noteIdOn ? pev[e].noteId : 0;
-                        PL_TrackedMidiNote* t = inst_tracked_find(s, n, scopedCh, nid);
+                        /* CLAP (exact or wildcard note_id == -1) and MPE Note-Off. */
+                        PL_TrackedMidiNote* t =
+                            inst_tracked_find_for_release(s, n, ch, pev[e].noteId, 1);
                         if (t != NULL) {
+                            const int tnote = t->note;
+                            const int tch = t->channel;
+                            const int32_t tnid = t->noteId;
                             if (s->polySustainDown) {
                                 if (t->keyDown) t->keyDown = 0;
                             } else {
                                 inst_tracked_remove(s, t);
-                                pl_poly_swap_note_off_expr(s->polySwap, n, ch, pev[e].noteId);
+                                pl_poly_swap_note_off_expr(s->polySwap, tnote, tch, tnid);
                             }
-                        } else if (!s->polySustainDown) {
+                        } else if (!s->polySustainDown && n >= 0 && n < 128) {
                             pl_poly_swap_note_off_expr(s->polySwap, n, ch, pev[e].noteId);
                         }
                     }
                     s->polySounding = s->polyTrackedCount;
                 } else if (pev[e].type == 13) {
-                    PL_TrackedMidiNote* t = inst_tracked_find(s, pev[e].note, ch, pev[e].noteId);
-                    if (t != NULL) inst_tracked_remove(s, t);
-                    pl_poly_swap_note_off_expr(s->polySwap, pev[e].note, ch, pev[e].noteId);
-                    s->polySounding = s->polyTrackedCount;
+                    if (pev[e].note < 0 && ch == 0 && pev[e].noteId == 0) {
+                        /* CLAP wildcard NOTE_CHOKE (all channels, all keys). */
+                        pl_poly_swap_all_notes_off(s->polySwap);
+                        pl_inst_clear_poly_keys(s);
+                        inst_clear_tracked_notes(s);
+                        s->polySounding = 0;
+                    } else {
+                        PL_TrackedMidiNote* t =
+                            inst_tracked_find_for_release(s, pev[e].note, ch, pev[e].noteId, 0);
+                        if (t != NULL) {
+                            const int tnote = t->note;
+                            const int tch = t->channel;
+                            const int32_t tnid = t->noteId;
+                            if (tch == 0 && tnid == 0 && tnote >= 0 && tnote < 128) {
+                                s->polyKeyDown[tnote] = 0;
+                                s->polySustained[tnote] = 0;
+                            }
+                            inst_tracked_remove(s, t);
+                            pl_poly_swap_note_off_expr(s->polySwap, tnote, tch, tnid);
+                        } else if (pev[e].note >= 0 && pev[e].note < 128) {
+                            pl_poly_swap_note_off_expr(s->polySwap, pev[e].note, ch, pev[e].noteId);
+                        }
+                        s->polySounding = s->polyTrackedCount;
+                    }
                 } else if (pev[e].type == 4) {
                     const int on = (pev[e].vel >= 64) ? 1 : 0;
                     if (s->polySustainDown && !on) {
@@ -2648,31 +2848,39 @@ if (c->midiOutMode != PL_MIDI_OUT_MODE_PITCH_DETECT && s->mpeOut != NULL && !c->
 
     hasDiscreteTarget =
         (c->harmonyScaleMode || c->harmonyChordMode || c->polyMode || c->monoPolyMode) ? 1 : 0;
-    for (v = 0; v < PL_MAX_VOICES && v < PL_MPE_MAX_VOICES; ++v) {
-        PL_MpeVoiceSnap* snap = &mf.voice[v];
-        int st = PL_VOICE_IDLE;
-        float fac = 0.0f;
-        if (s->polySwap != NULL) {
-            st = pl_poly_swap_voice_state(s->polySwap, v);
-            fac = pl_poly_swap_voice_factor(s->polySwap, v);
-            if (st == PL_VOICE_ACTIVE && !(fac > 0.0f))
-                fac = pl_poly_swap_voice_smoothed_factor(s->polySwap, v);
-        }
-        snap->active = (st == PL_VOICE_ACTIVE) ? 1 : 0;
-        snap->targetNote =
-            hasDiscreteTarget
-                ? ((s->polySwap != NULL) ? pl_poly_swap_voice_note(s->polySwap, v) : -1)
-                : -1;
-        snap->formantPct = humFormant[v];
-        snap->gainScale = (isfinite(humGain[v]) && humGain[v] > 0.0f) ? humGain[v] : 1.0f;
-        if (isFixedRootMidi) {
-            snap->continuousMidi = (fac > 0.0f && isfinite(fac))
-                                       ? ((float)fixedRefNote + 12.0f * log2f(fac * (a4 / 440.0f)))
-                                       : (float)snap->targetNote;
-        } else if (baseF0 > 0.0f && fac > 0.0f && isfinite(fac)) {
-            snap->continuousMidi = 69.0f + 12.0f * log2f((baseF0 * fac) / a4);
-        } else {
-            snap->continuousMidi = -1.0f;
+    {
+        /* Do not emit placeholder key=69 harmony slots during the initial
+         * ~24 ms cold-start debounce before pl_harmony resolves real chord
+         * notes (audio voices stay untouched and bit-identical). */
+        const int harmonyReady =
+            (!(c->harmonyChordMode || c->harmonyScaleMode) || s->harmonyState.initialized) ? 1 : 0;
+        for (v = 0; v < PL_MAX_VOICES && v < PL_MPE_MAX_VOICES; ++v) {
+            PL_MpeVoiceSnap* snap = &mf.voice[v];
+            int st = PL_VOICE_IDLE;
+            float fac = 0.0f;
+            if (s->polySwap != NULL) {
+                st = pl_poly_swap_voice_state(s->polySwap, v);
+                fac = pl_poly_swap_voice_factor(s->polySwap, v);
+                if (st == PL_VOICE_ACTIVE && !(fac > 0.0f))
+                    fac = pl_poly_swap_voice_smoothed_factor(s->polySwap, v);
+            }
+            snap->active = (harmonyReady && st == PL_VOICE_ACTIVE) ? 1 : 0;
+            snap->targetNote =
+                hasDiscreteTarget
+                    ? ((s->polySwap != NULL) ? pl_poly_swap_voice_note(s->polySwap, v) : -1)
+                    : -1;
+            snap->formantPct = humFormant[v];
+            snap->gainScale = (isfinite(humGain[v]) && humGain[v] > 0.0f) ? humGain[v] : 1.0f;
+            if (isFixedRootMidi) {
+                snap->continuousMidi =
+                    (fac > 0.0f && isfinite(fac))
+                        ? ((float)fixedRefNote + 12.0f * log2f(fac * (a4 / 440.0f)))
+                        : (float)snap->targetNote;
+            } else if (baseF0 > 0.0f && fac > 0.0f && isfinite(fac)) {
+                snap->continuousMidi = 69.0f + 12.0f * log2f((baseF0 * fac) / a4);
+            } else {
+                snap->continuousMidi = -1.0f;
+            }
         }
     }
     mf.nVoices = PL_MAX_VOICES;
@@ -2742,14 +2950,16 @@ if (s->freeze != NULL) {
     s->prevFreezeState = PL_FREEZE_STATE_LIVE;
 }
 
-/* WP-34: Bei Event-Verlust (Eingangspuffer-Ueberlauf) zusaetzlich die
- * Poly-Stimmen und den Bend hart zuruecksetzen. Die Panik oben beendet nur
- * die MIDI-Out-Note; ohne diesen Schritt koennten im Poly-Modus Stimmen
- * klingen, deren Note-On/Off verworfen wurde. */
-if (c->evDropped > 0) {
+/* WP-34: Bei Verlust von Non-Expression-Events (Note-On/Off/Panik/Control)
+ * zusaetzlich die Poly-Stimmen und den Bend hart zuruecksetzen. Die Panik
+ * oben beendet nur die MIDI-Out-Note; ohne diesen Schritt koennten im
+ * Poly-Modus Stimmen klingen, deren Note-On/Off verworfen wurde.
+ * WP-87b polish: reine Expression-Drops (dichte CLAP/MPE-Stroeme) loesen
+ * KEINE Panik aus - die Stimmen bleiben mit den neuesten Werten stehen. */
+if (c->nonExprDropped > 0) {
     inst_clear_tracked_notes(s);
 }
-if (c->evDropped > 0 && s->polySwap != NULL) {
+if (c->nonExprDropped > 0 && s->polySwap != NULL) {
     pl_poly_swap_all_notes_off(s->polySwap);
     pl_bend_reset(&s->bend);
     pl_inst_clear_poly_keys(s);
@@ -2940,12 +3150,10 @@ atomic_store_explicit(&s->uiChordHeld, c->chordHeldNow,
 
 }
 
-static int instance_process_chunk(PL_Instance* s,
-                                  const float* const* in, float* const* out,
-                                  int nIn, int nOut, int nSamples,
-                                  const PL_MidiInEvent* inEvents, int nInEvents,
-                                  PL_MidiOutEvent* outEvents, int maxOutEvents,
-                                  int* nOutEvents)
+static int instance_process_chunk(PL_Instance* s, const float* const* in, float* const* out,
+                                  int nIn, int nOut, int nSamples, const PL_MidiInEvent* inEvents,
+                                  int nInEvents, int inNonExprDropped, PL_MidiOutEvent* outEvents,
+                                  int maxOutEvents, int* nOutEvents)
 {
     PL_ChunkCtx ctx;
 
@@ -2957,6 +3165,7 @@ static int instance_process_chunk(PL_Instance* s,
         nInEvents = 0;
 
     memset(&ctx, 0, sizeof(ctx));
+    ctx.nonExprDropped = inNonExprDropped;
     ctx.freezeStateNow   = PL_FREEZE_STATE_LIVE;
     ctx.freezeFollowComp = 1.0f;
     ctx.chordRootNow     = -1;
@@ -3019,9 +3228,8 @@ int pl_instance_process(PL_Instance* s,
         *nOutEvents = 0;
 
     if (s == NULL || nSamples <= 0 || in == NULL || out == NULL)
-        return instance_process_chunk(s, in, out, nIn, nOut, nSamples,
-                                      inEvents, nInEvents, outEvents,
-                                      maxOutEvents, nOutEvents);
+        return instance_process_chunk(s, in, out, nIn, nOut, nSamples, inEvents, nInEvents, 0,
+                                      outEvents, maxOutEvents, nOutEvents);
     if (inEvents == NULL)
         nInEvents = 0;
 
@@ -3038,9 +3246,8 @@ int pl_instance_process(PL_Instance* s,
             chunkCap = s->liveDryScratchCap;
     }
     if (chunkCap <= 0 || nSamples <= chunkCap)
-        return instance_process_chunk(s, in, out, nIn, nOut, nSamples,
-                                      inEvents, nInEvents, outEvents,
-                                      maxOutEvents, nOutEvents);
+        return instance_process_chunk(s, in, out, nIn, nOut, nSamples, inEvents, nInEvents, 0,
+                                      outEvents, maxOutEvents, nOutEvents);
 
     pos = 0;
     while (pos < nSamples) {
@@ -3052,6 +3259,7 @@ int pl_instance_process(PL_Instance* s,
         PL_MidiOutEvent chunkOut[PL_INSTANCE_MAX_OUT_EVENTS];
         int nChunkIn = 0;
         int nChunkOut = 0;
+        int chunkNonExprDropped = 0;
         int maxChunkOut;
         int chIn, chOut, ch, k;
 
@@ -3072,18 +3280,96 @@ int pl_instance_process(PL_Instance* s,
                 outChunk[ch] = out[ch] + pos;
         }
 
-        for (k = 0; k < nInEvents
-                    && nChunkIn < PL_INSTANCE_MAX_IN_EVENTS; ++k) {
-            int so = inEvents[k].sampleOffset;
-            if (so < 0) so = 0;
-            if (so >= nSamples) so = nSamples - 1;
-            if (so >= pos && so < pos + chunk) {
-                int rel = so - pos;
-                if (rel < 0) rel = 0;
-                if (rel >= chunk) rel = chunk - 1;
-                chunkIn[nChunkIn] = inEvents[k];
-                chunkIn[nChunkIn].sampleOffset = rel;
-                ++nChunkIn;
+        {
+            int nMatch = 0;
+            for (k = 0; k < nInEvents; ++k) {
+                int so = inEvents[k].sampleOffset;
+                if (so < 0) so = 0;
+                if (so >= nSamples) so = nSamples - 1;
+                if (so >= pos && so < pos + chunk) ++nMatch;
+            }
+            if (nMatch <= PL_INSTANCE_MAX_IN_EVENTS) {
+                for (k = 0; k < nInEvents && nChunkIn < PL_INSTANCE_MAX_IN_EVENTS; ++k) {
+                    int so = inEvents[k].sampleOffset;
+                    if (so < 0) so = 0;
+                    if (so >= nSamples) so = nSamples - 1;
+                    if (so >= pos && so < pos + chunk) {
+                        int rel = so - pos;
+                        if (rel < 0) rel = 0;
+                        if (rel >= chunk) rel = chunk - 1;
+                        chunkIn[nChunkIn] = inEvents[k];
+                        chunkIn[nChunkIn].sampleOffset = rel;
+                        ++nChunkIn;
+                    }
+                }
+            } else {
+                /* WP-87b polish: same selection as the core overflow path -
+                 * all non-expression events first, then the latest expression
+                 * events, stable ascending sampleOffset sort, drop accounting. */
+                int nExpr = 0;
+                int exprSeen = 0;
+                int rem, skipExpr;
+                for (k = 0; k < nInEvents; ++k) {
+                    int so = inEvents[k].sampleOffset;
+                    if (so < 0) so = 0;
+                    if (so >= nSamples) so = nSamples - 1;
+                    if (so < pos || so >= pos + chunk) continue;
+                    if (inst_midi_in_is_expression(inEvents[k].type)) continue;
+                    if (nChunkIn < PL_INSTANCE_MAX_IN_EVENTS) {
+                        int rel = so - pos;
+                        if (rel < 0) rel = 0;
+                        if (rel >= chunk) rel = chunk - 1;
+                        chunkIn[nChunkIn] = inEvents[k];
+                        chunkIn[nChunkIn].sampleOffset = rel;
+                        ++nChunkIn;
+                    } else {
+                        ++chunkNonExprDropped;
+                    }
+                }
+                for (k = 0; k < nInEvents; ++k) {
+                    int so = inEvents[k].sampleOffset;
+                    if (so < 0) so = 0;
+                    if (so >= nSamples) so = nSamples - 1;
+                    if (so < pos || so >= pos + chunk) continue;
+                    if (inst_midi_in_is_expression(inEvents[k].type)) ++nExpr;
+                }
+                rem = PL_INSTANCE_MAX_IN_EVENTS - nChunkIn;
+                skipExpr = (nExpr > rem) ? (nExpr - rem) : 0;
+                for (k = 0; k < nInEvents && nChunkIn < PL_INSTANCE_MAX_IN_EVENTS; ++k) {
+                    int so = inEvents[k].sampleOffset;
+                    if (so < 0) so = 0;
+                    if (so >= nSamples) so = nSamples - 1;
+                    if (so < pos || so >= pos + chunk) continue;
+                    if (!inst_midi_in_is_expression(inEvents[k].type)) continue;
+                    if (exprSeen < skipExpr) {
+                        ++exprSeen;
+                        continue;
+                    }
+                    {
+                        int rel = so - pos;
+                        if (rel < 0) rel = 0;
+                        if (rel >= chunk) rel = chunk - 1;
+                        chunkIn[nChunkIn] = inEvents[k];
+                        chunkIn[nChunkIn].sampleOffset = rel;
+                        ++nChunkIn;
+                    }
+                }
+                for (k = 1; k < nChunkIn; ++k) {
+                    const PL_MidiInEvent key = chunkIn[k];
+                    int j = k - 1;
+                    while (j >= 0 && chunkIn[j].sampleOffset > key.sampleOffset) {
+                        chunkIn[j + 1] = chunkIn[j];
+                        --j;
+                    }
+                    chunkIn[j + 1] = key;
+                }
+                {
+                    const int dropped = nMatch - nChunkIn;
+                    if (dropped > 0)
+                        atomic_fetch_add_explicit(&s->dropped[PL_EVENT_MIDI_IN],
+                                                  (unsigned long long)dropped,
+                                                  memory_order_relaxed);
+                }
             }
         }
 
@@ -3093,11 +3379,9 @@ int pl_instance_process(PL_Instance* s,
         if (maxChunkOut > PL_INSTANCE_MAX_OUT_EVENTS)
             maxChunkOut = PL_INSTANCE_MAX_OUT_EVENTS;
 
-        instance_process_chunk(s, (const float* const*)inChunk, outChunk,
-                               nIn, nOut, chunk,
-                               (nChunkIn > 0) ? chunkIn : NULL, nChunkIn,
-                               (outEvents != NULL) ? chunkOut : NULL,
-                               maxChunkOut, &nChunkOut);
+        instance_process_chunk(s, (const float* const*)inChunk, outChunk, nIn, nOut, chunk,
+                               (nChunkIn > 0) ? chunkIn : NULL, nChunkIn, chunkNonExprDropped,
+                               (outEvents != NULL) ? chunkOut : NULL, maxChunkOut, &nChunkOut);
 
         for (k = 0; k < nChunkOut && nOutTotal < maxOutEvents; ++k) {
             chunkOut[k].sampleOffset += pos;

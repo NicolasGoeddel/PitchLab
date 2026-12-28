@@ -2454,7 +2454,7 @@ void testDpf16ThreadStress()
 
 void testDpf17MidiOverflow()
 {
-    std::printf("DPF17 - MIDI-In Overflow (>256 Events, Note-Off-Prioritaet)\n");
+    std::printf("DPF17 - MIDI-In Overflow (>512 Events, Note-Off-Prioritaet)\n");
 
     PitchLabDpfPlugin plugin;
     plugin.testPrepare(48000.0, kBlock);
@@ -2505,9 +2505,9 @@ void testDpf17MidiOverflow()
               "DPF17a: 10 Noten klingen vor dem Overflow");
     }
 
-    /* PL_INSTANCE_MAX_IN_EVENTS + 44 events in one slice: 290 Pitch-Bends +
-     * 10 Note-Offs, so the core's 256-event input filter must prioritise the
-     * Note-Offs. */
+    /* PL_INSTANCE_MAX_IN_EVENTS + 44 events in one slice: 546 Pitch-Bends +
+     * 10 Note-Offs, so the core's input filter (PL_INSTANCE_MAX_IN_EVENTS =
+     * 512) must prioritise the Note-Offs. */
     constexpr int kOverflowEvents = PL_INSTANCE_MAX_IN_EVENTS + 44;
     std::vector<MidiEvent> ev(static_cast<size_t>(kOverflowEvents));
     for (int i = 0; i < kOverflowEvents - 10; ++i) {
@@ -3787,6 +3787,75 @@ void testDpf24dOverflowTelemetry()
           "DPF24d: 6 CLAP notes / Max Voices 4 -> held 6, overflow 2");
 }
 
+void testDpf24fDenseClapInput()
+{
+    std::printf("DPF24f - dense CLAP input block (>512 events, no panic)\n");
+
+    PitchLabDpfPlugin plugin;
+    dpf24ConfigurePoly(plugin, 8);
+    std::vector<float> inL(static_cast<size_t>(kBlock), 0.0f);
+    std::vector<float> inR(static_cast<size_t>(kBlock), 0.0f);
+    std::vector<float> outL(static_cast<size_t>(kBlock), 0.0f);
+    std::vector<float> outR(static_cast<size_t>(kBlock), 0.0f);
+    const float* ip[2] = {inL.data(), inR.data()};
+    float* op[2] = {outL.data(), outR.data()};
+    const double twoPi = 6.28318530717958647692;
+    const double inc = twoPi * 220.0 / 48000.0;
+    double phase = 0.0;
+    auto fillInput = [&]() {
+        for (int i = 0; i < kBlock; ++i)
+            inL[static_cast<size_t>(i)] =
+                0.30f * static_cast<float>(std::sin(phase + inc * static_cast<double>(i)));
+        phase = std::fmod(phase + inc * static_cast<double>(kBlock), twoPi);
+    };
+
+    constexpr int kNotes = 8;
+    constexpr int kExpr = 700;
+    std::vector<PL_MidiInEvent> ev(static_cast<size_t>(kNotes + kExpr));
+    for (int i = 0; i < kNotes; ++i)
+        ev[static_cast<size_t>(i)] =
+            dpf24ClapEv(0, PL_MIDIIN_NOTE_ON, i + 1, 60 + i, 100, 0, i + 1, 0.0f);
+    for (int i = 0; i < kExpr; ++i) {
+        const int v = i % kNotes;
+        const int type = (i % 3 == 0)   ? PL_MIDIIN_NOTE_TUNING
+                         : (i % 3 == 1) ? PL_MIDIIN_NOTE_PRESSURE
+                                        : PL_MIDIIN_NOTE_BRIGHTNESS;
+        ev[static_cast<size_t>(kNotes + i)] =
+            dpf24ClapEv(0, type, v + 1, 60 + v, 0, 0, v + 1, 0.5f);
+    }
+    uint32_t nOut = 0;
+    fillInput();
+    plugin.testRunClapIn(ip, op, static_cast<uint32_t>(kBlock), ev.data(),
+                         static_cast<uint32_t>(ev.size()), nullptr, 0u, &nOut);
+
+    bool finite = true;
+    double sumSq = 0.0;
+    int samples = 0;
+    for (int b = 0; b < 12; ++b) {
+        fillInput();
+        plugin.testRunClapIn(ip, op, static_cast<uint32_t>(kBlock), nullptr, 0u, nullptr, 0u,
+                             &nOut);
+        for (int i = 0; i < kBlock; ++i) {
+            const float x = outL[static_cast<size_t>(i)];
+            if (!std::isfinite(x)) finite = false;
+            sumSq += static_cast<double>(x) * static_cast<double>(x);
+            ++samples;
+        }
+    }
+    PL_UiState st{};
+    const bool gotUi = plugin.telemetry().getUi(st);
+    PL_Instance* const inst = plugin.telemetry().instance();
+    const unsigned long long dropped =
+        (inst != nullptr) ? pl_instance_dropped_events(inst, PL_EVENT_MIDI_IN) : 0ull;
+    const double rms = (samples > 0) ? std::sqrt(sumSq / static_cast<double>(samples)) : 0.0;
+    std::printf("  INFO: DPF24f active=%d held=%d dropped=%llu rms=%.6f\n", st.activeVoices,
+                st.midiInHeldVoices, dropped, rms);
+    check(gotUi && st.activeVoices == 8 && st.midiInHeldVoices == 8,
+          "DPF24f1: 8 notes survive 708-event CLAP block (no panic)");
+    check(finite && rms > 1.0e-4 && dropped > 0ull,
+          "DPF24f2: non-silent finite audio + overflow drop accounting");
+}
+
 #if PL_TEST_HAVE_DLOPEN
 
 struct Dpf24EventList
@@ -4225,6 +4294,7 @@ int main()
     testDpf24bClapInputEndToEnd();
     testDpf24cMpeInModeParameter();
     testDpf24dOverflowTelemetry();
+    testDpf24fDenseClapInput();
     testDpf24eBinaryProbe();
 
     std::printf("\n%s (%d Fehler)\n", (g_failures == 0) ? "ALLE TESTS BESTANDEN" : "FEHLER",

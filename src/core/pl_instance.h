@@ -105,7 +105,7 @@ extern "C" {
 #endif
 
 #define PL_INSTANCE_MAX_CHANNELS   (2)
-#define PL_INSTANCE_MAX_IN_EVENTS (256)
+#define PL_INSTANCE_MAX_IN_EVENTS (512)
 #define PL_INSTANCE_MAX_OUT_EVENTS (256)
 
 typedef struct PL_Instance PL_Instance;

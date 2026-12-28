@@ -290,6 +290,8 @@ static int pool_assign_slot(PL_VoicePool* pool, int slot, int note, int vel, flo
             pl_vp_reset_all_factors(vo, startFactor);
             /* WP-101b: frischer Slot -> Eingangsblende scharf schalten. */
             vo->inFadePos = 0;
+            /* WP-87b polish: warm shared LPC skips the 200-ms pre-roll. */
+            pl_vp_init_formant_path(pool, vo);
         }
         if (pool->primeSamples > 0 && vo->ranSinceReset) {
             vo->state = PL_VOICE_PRIMING;

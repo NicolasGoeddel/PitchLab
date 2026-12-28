@@ -265,7 +265,7 @@ clap_process_status CLAP_ABI bridgeProcess(const clap_plugin_t* const plugin,
     proxyOut.ctx = &ctx;
     proxyOut.try_push = bridgeTryPush;
 
-    PL_MidiInEvent clapInBuf[512];
+    PL_MidiInEvent clapInBuf[1024];
     int clapInCount = 0;
     int clapInDropped = 0;
     PassInCtx passCtx{};
@@ -310,8 +310,24 @@ clap_process_status CLAP_ABI bridgeProcess(const clap_plugin_t* const plugin,
         passCtx.total = static_cast<uint32_t>(totalPass);
 
         /* Pass 2: fill clapInBuf (priority for Note/Sustain/CC on overflow).
-         * mode 0 = all events, 1 = non-expression (high priority), 2 = expr. */
-        auto collectPass = [&](int mode) {
+         * mode 0 = all events, 1 = non-expression (high priority), 2 = expr.
+         * WP-87b polish: overflow keeps the LATEST expressions and restores
+         * ascending sampleOffset order before the buffer is passed downstream. */
+        auto countExpressions = [&]() {
+            int n = 0;
+            for (uint32_t i = 0u; i < nIn; ++i) {
+                const clap_event_header_t* const ev =
+                    (src->get != nullptr) ? src->get(src, i) : nullptr;
+                if (ev == nullptr) continue;
+                PL_MidiInEvent plEv;
+                bool produced = false;
+                if (!translateClapEventToPlMidiIn(ev, plEv, produced) || !produced) continue;
+                if (isExpressionPlEventType(plEv.type)) ++n;
+            }
+            return n;
+        };
+        auto collectPass = [&](int mode, int skipExpr) {
+            int exprSeen = 0;
             for (uint32_t i = 0u; i < nIn; ++i) {
                 const clap_event_header_t* const ev =
                     (src->get != nullptr) ? src->get(src, i) : nullptr;
@@ -322,18 +338,31 @@ clap_process_status CLAP_ABI bridgeProcess(const clap_plugin_t* const plugin,
                 const bool isExpr = isExpressionPlEventType(plEv.type);
                 if (mode == 1 && isExpr) continue;
                 if (mode == 2 && !isExpr) continue;
-                if (clapInCount < 512)
+                if (mode == 2 && exprSeen++ < skipExpr) continue;
+                if (clapInCount < 1024)
                     clapInBuf[clapInCount++] = plEv;
                 else
                     ++clapInDropped;
             }
         };
-        if (totalProduced <= 512) {
-            collectPass(0);
+        if (totalProduced <= 1024) {
+            collectPass(0, 0);
         }
         else {
-            collectPass(1); /* non-expression priority */
-            collectPass(2); /* expressions */
+            collectPass(1, 0); /* non-expression priority */
+            const int nExpr = countExpressions();
+            const int rem = 1024 - clapInCount;
+            const int skipExpr = (nExpr > rem) ? (nExpr - rem) : 0;
+            collectPass(2, skipExpr); /* latest expressions */
+            for (int si = 1; si < clapInCount; ++si) {
+                const PL_MidiInEvent key = clapInBuf[si];
+                int sj = si - 1;
+                while (sj >= 0 && clapInBuf[sj].sampleOffset > key.sampleOffset) {
+                    clapInBuf[sj + 1] = clapInBuf[sj];
+                    --sj;
+                }
+                clapInBuf[sj + 1] = key;
+            }
         }
 
         proxyProc.in_events = &proxyIn;

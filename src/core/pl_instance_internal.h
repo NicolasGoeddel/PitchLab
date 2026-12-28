@@ -99,6 +99,7 @@ typedef struct
     int note; /* 0..127 */
     int channel; /* 0 = legacy, 1..16 = MPE/CLAP channel */
     int32_t noteId; /* 0 = none, >0 = CLAP note_id + 1 */
+    unsigned long long order; /* monotonic Note-On sequence (oldest-first release) */
 } PL_TrackedMidiNote;
 
 struct PL_Instance {
@@ -137,6 +138,7 @@ struct PL_Instance {
     /* WP-87b: Multi-instance active MIDI/MPE/CLAP note tracking. */
     PL_TrackedMidiNote polyTracked[PL_INST_MAX_TRACKED_NOTES];
     int polyTrackedCount;
+    unsigned long long polyTrackedSeq;
 
     /* WP-87b: MIDI MPE Lower/Upper Zone RPN parser (MCM RPN 6 + RPN 0). */
     int mpeRpnMsb[17]; /* last CC101 per channel 1..16 (-1 = none) */

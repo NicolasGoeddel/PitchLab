@@ -846,7 +846,7 @@ void PitchLabDpfPlugin::processCore(const float* const* inputs, float* const* ou
         const bool last = (pos + n >= frames);
 
         /* Audit D2: collect all events of this slice into the preallocated
-         * 512-slot staging buffer and pass them unchanged to the core. The
+         * 1024-slot staging buffer and pass them unchanged to the core. The
          * core then performs its own priority selection, PL_EVENT_MIDI_IN
          * accounting and overflow panic. WP-87b: when native CLAP input was
          * supplied by the bridge, slice that buffer instead of midiEvents. */
@@ -911,7 +911,21 @@ void PitchLabDpfPlugin::processCore(const float* const* inputs, float* const* ou
                 if (so >= static_cast<int>(pos) && (so < static_cast<int>(pos + n) || last))
                     ++sliceClapCount;
             }
-            auto pushClap = [&](int mode) {
+            auto countClapExpr = [&]() -> int {
+                int nExpr = 0;
+                for (uint32_t ci = 0u; ci < clapInCount_; ++ci) {
+                    const PL_MidiInEvent& ce = clapInEvents_[ci];
+                    int so = ce.sampleOffset;
+                    if (so < 0) so = 0;
+                    if (so >= static_cast<int>(frames)) so = static_cast<int>(frames) - 1;
+                    if (so < static_cast<int>(pos) || (so >= static_cast<int>(pos + n) && !last))
+                        continue;
+                    if (!isPriority(ce.type)) ++nExpr;
+                }
+                return nExpr;
+            };
+            auto pushClap = [&](int mode, int skipExpr) {
+                int exprSeen = 0;
                 for (uint32_t ci = 0u; ci < clapInCount_; ++ci) {
                     const PL_MidiInEvent& ce = clapInEvents_[ci];
                     int so = ce.sampleOffset;
@@ -925,6 +939,7 @@ void PitchLabDpfPlugin::processCore(const float* const* inputs, float* const* ou
                     if (offset >= static_cast<int>(n)) offset = static_cast<int>(n) - 1;
                     if (mode == 1 && !isPriority(ce.type)) continue;
                     if (mode == 2 && isPriority(ce.type)) continue;
+                    if (mode == 2 && exprSeen++ < skipExpr) continue;
                     PL_MidiInEvent ev = ce;
                     ev.sampleOffset = offset;
                     pushStaged(ev);
@@ -934,11 +949,30 @@ void PitchLabDpfPlugin::processCore(const float* const* inputs, float* const* ou
             if (previewCount + static_cast<uint32_t>(sliceClapCount) <=
                 static_cast<uint32_t>(stagingCap))
             {
-                pushClap(0);
+                pushClap(0, 0);
             }
             else {
-                pushClap(1);
-                pushClap(2);
+                /* WP-87b polish: keep the latest expressions and stable-sort
+                 * by sampleOffset before handing the slice to the core. */
+                pushClap(1, 0);
+                {
+                    const int nExpr = countClapExpr();
+                    const int rem = stagingCap - nIn;
+                    const int skipExpr = (nExpr > rem) ? (nExpr - rem) : 0;
+                    pushClap(2, skipExpr);
+                }
+                for (int si = 1; si < nIn; ++si) {
+                    const PL_MidiInEvent key = midiInStaging_[static_cast<size_t>(si)];
+                    int sj = si - 1;
+                    while (sj >= 0 &&
+                           midiInStaging_[static_cast<size_t>(sj)].sampleOffset > key.sampleOffset)
+                    {
+                        midiInStaging_[static_cast<size_t>(sj + 1)] =
+                            midiInStaging_[static_cast<size_t>(sj)];
+                        --sj;
+                    }
+                    midiInStaging_[static_cast<size_t>(sj + 1)] = key;
+                }
             }
         }
         else
@@ -952,13 +986,39 @@ void PitchLabDpfPlugin::processCore(const float* const* inputs, float* const* ou
                 }
             }
             else {
+                /* WP-87b polish: keep the latest expressions and stable-sort
+                 * by sampleOffset before handing the slice to the core. */
                 for (uint32_t ei = evIdx; ei < sliceEnd; ++ei) {
                     PL_MidiInEvent ev;
                     if (translateAt(ei, ev) && isPriority(ev.type)) pushStaged(ev);
                 }
+                int nExpr = 0;
                 for (uint32_t ei = evIdx; ei < sliceEnd; ++ei) {
                     PL_MidiInEvent ev;
-                    if (translateAt(ei, ev) && !isPriority(ev.type)) pushStaged(ev);
+                    if (translateAt(ei, ev) && !isPriority(ev.type)) ++nExpr;
+                }
+                {
+                    const int rem = stagingCap - nIn;
+                    const int skipExpr = (nExpr > rem) ? (nExpr - rem) : 0;
+                    int exprSeen = 0;
+                    for (uint32_t ei = evIdx; ei < sliceEnd; ++ei) {
+                        PL_MidiInEvent ev;
+                        if (!translateAt(ei, ev) || isPriority(ev.type)) continue;
+                        if (exprSeen++ < skipExpr) continue;
+                        pushStaged(ev);
+                    }
+                }
+                for (int si = 1; si < nIn; ++si) {
+                    const PL_MidiInEvent key = midiInStaging_[static_cast<size_t>(si)];
+                    int sj = si - 1;
+                    while (sj >= 0 &&
+                           midiInStaging_[static_cast<size_t>(sj)].sampleOffset > key.sampleOffset)
+                    {
+                        midiInStaging_[static_cast<size_t>(sj + 1)] =
+                            midiInStaging_[static_cast<size_t>(sj)];
+                        --sj;
+                    }
+                    midiInStaging_[static_cast<size_t>(sj + 1)] = key;
                 }
             }
             evIdx = sliceEnd;

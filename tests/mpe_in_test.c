@@ -1,5 +1,5 @@
 /*
- * PitchLab - WP-87b: MPE & native CLAP Note Expression input tests (MI1..MI10).
+ * PitchLab - WP-87b: MPE & native CLAP Note Expression input tests (MI1..MI15).
  *
  * Pure C11, deterministic, synthetic, RT-Guard verified.
  */
@@ -1056,9 +1056,487 @@ static void test_mi10(void)
     }
 }
 
+/* ------------------------------------------------------------------------- */
+/* MI11 Bitwig wildcard NOTE_OFF (note_id = -1) & overlapping same-key chord */
+/* ------------------------------------------------------------------------- */
+static void test_mi11(void)
+{
+    static const int kChordA[8] = {41, 48, 53, 57, 60, 65, 69, 72};
+    /* 6 middle notes stay on the EXACT same key; only lowest and highest change. */
+    static const int kChordB[8] = {36, 48, 53, 57, 60, 65, 69, 76};
+    PL_ParamBlock pb;
+    PL_Instance* inst;
+    float in[256], out[256];
+    PL_MidiInEvent evs[32];
+    PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+    double phase = 0.0;
+    int nO = 0, i, bi, chord;
+    int32_t nextNid = 1;
+    PL_UiState ui;
+
+    printf("\n[MI11] Bitwig wildcard NOTE_OFF & overlapping same-key chord\n");
+    setup_poly(&pb, 3, 8, PL_MPE_IN_MODE_AUTO);
+    inst = make_instance(&pb, 256);
+    if (inst == NULL) {
+        check(0, "MI11.setup", "instance created");
+        return;
+    }
+
+    /* 1. Start Chord A with CLAP note_id > 0 across channels 1..8. */
+    for (i = 0; i < 8; ++i)
+        evs[i] = mk_ev(0, PL_MIDIIN_NOTE_ON, i + 1, kChordA[i], 100, 0, nextNid++, 0.0f);
+    fill_sine(in, 256, 220.0, 0.30f, &phase);
+    run_block(inst, &pb, in, out, 256, evs, 8, oev, PL_INSTANCE_MAX_OUT_EVENTS, &nO);
+    for (bi = 0; bi < 6; ++bi) {
+        fill_sine(in, 256, 220.0, 0.30f, &phase);
+        run_block(inst, &pb, in, out, 256, NULL, 0, oev, PL_INSTANCE_MAX_OUT_EVENTS, &nO);
+    }
+
+    /* 2. Start Chord B BEFORE Chord A's wildcard NOTE_OFF (noteId == 0) arrives:
+     *    the 6 overlapping same-key voices MUST survive (only Chord A released). */
+    for (i = 0; i < 8; ++i)
+        evs[i] = mk_ev(0, PL_MIDIIN_NOTE_ON, i + 1, kChordB[i], 100, 0, nextNid++, 0.0f);
+    for (i = 0; i < 8; ++i)
+        evs[8 + i] = mk_ev(4, PL_MIDIIN_NOTE_OFF, i + 1, kChordA[i], 0, 0, 0, 0.0f);
+    fill_sine(in, 256, 220.0, 0.30f, &phase);
+    run_block(inst, &pb, in, out, 256, evs, 16, oev, PL_INSTANCE_MAX_OUT_EVENTS, &nO);
+    for (bi = 0; bi < 12; ++bi) {
+        fill_sine(in, 256, 220.0, 0.30f, &phase);
+        run_block(inst, &pb, in, out, 256, NULL, 0, oev, PL_INSTANCE_MAX_OUT_EVENTS, &nO);
+    }
+    pl_instance_get_ui(inst, &ui);
+    check(ui.activeVoices == 8 && ui.midiInHeldVoices == 8, "MI11.overlap",
+          "all 8 new voices survive wildcard NOTE_OFF of overlapping chord");
+
+    /* 3. Release Chord B with wildcard NOTE_OFF, then cycle 6 more chords
+     *    (56 notes > 32 table cap) and confirm ZERO zombie leak in polyTracked. */
+    for (i = 0; i < 8; ++i)
+        evs[i] = mk_ev(0, PL_MIDIIN_NOTE_OFF, i + 1, kChordB[i], 0, 0, 0, 0.0f);
+    fill_sine(in, 256, 220.0, 0.30f, &phase);
+    run_block(inst, &pb, in, out, 256, evs, 8, oev, PL_INSTANCE_MAX_OUT_EVENTS, &nO);
+
+    for (chord = 0; chord < 6; ++chord) {
+        for (i = 0; i < 8; ++i)
+            evs[i] = mk_ev(0, PL_MIDIIN_NOTE_ON, i + 1, kChordA[i], 100, 0, nextNid++, 0.0f);
+        fill_sine(in, 256, 220.0, 0.30f, &phase);
+        run_block(inst, &pb, in, out, 256, evs, 8, oev, PL_INSTANCE_MAX_OUT_EVENTS, &nO);
+        for (i = 0; i < 8; ++i)
+            evs[i] = mk_ev(0, PL_MIDIIN_NOTE_OFF, i + 1, kChordA[i], 0, 0, 0, 0.0f);
+        fill_sine(in, 256, 220.0, 0.30f, &phase);
+        run_block(inst, &pb, in, out, 256, evs, 8, oev, PL_INSTANCE_MAX_OUT_EVENTS, &nO);
+    }
+    /* Run > 1.6 s to let any overflow hold expire cleanly. */
+    for (bi = 0; bi < 340; ++bi) {
+        memset(in, 0, sizeof(in));
+        run_block(inst, &pb, in, out, 256, NULL, 0, oev, PL_INSTANCE_MAX_OUT_EVENTS, &nO);
+    }
+    pl_instance_get_ui(inst, &ui);
+    check(ui.midiInHeldVoices == 0 && ui.voiceLimitOverflow == 0 && ui.activeVoices == 0,
+          "MI11.no_zombie", "0 held, 0 overflow, 0 active after 56 wildcard-released CLAP notes");
+
+    /* 4. Wildcard NOTE_CHOKE (all channels, all keys) clears everything. */
+    for (i = 0; i < 4; ++i)
+        evs[i] = mk_ev(0, PL_MIDIIN_NOTE_ON, i + 1, 55 + i * 3, 100, 0, nextNid++, 0.0f);
+    fill_sine(in, 256, 220.0, 0.30f, &phase);
+    run_block(inst, &pb, in, out, 256, evs, 4, oev, PL_INSTANCE_MAX_OUT_EVENTS, &nO);
+    evs[0] = mk_ev(0, PL_MIDIIN_NOTE_CHOKE, 0, -1, 0, 0, 0, 0.0f);
+    fill_sine(in, 256, 220.0, 0.30f, &phase);
+    run_block(inst, &pb, in, out, 256, evs, 1, oev, PL_INSTANCE_MAX_OUT_EVENTS, &nO);
+    for (bi = 0; bi < 30; ++bi) {
+        memset(in, 0, sizeof(in));
+        run_block(inst, &pb, in, out, 256, NULL, 0, oev, PL_INSTANCE_MAX_OUT_EVENTS, &nO);
+    }
+    pl_instance_get_ui(inst, &ui);
+    check(ui.midiInHeldVoices == 0 && ui.activeVoices == 0, "MI11.wildcard_choke",
+          "wildcard CLAP NOTE_CHOKE releases all voices cleanly");
+
+    pl_instance_destroy(&inst);
+}
+
+/* ------------------------------------------------------------------------- */
+/* MI12 MIDI Chord cold-start must not emit 8 dummy key=69 notes on MPE Out */
+/* ------------------------------------------------------------------------- */
+static void test_mi12(void)
+{
+    PL_ParamBlock pb;
+    PL_Instance* inst;
+    float in[256], out[256];
+    PL_MidiInEvent evs[3];
+    PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+    double phase = 0.0;
+    int nO = 0, bi, k;
+    int key69CountInBlock = 0;
+    int maxKey69Simultaneous = 0;
+    int realNotesSeen = 0;
+
+    printf("\n[MI12] MIDI Chord cold-start does not emit dummy key=69 burst\n");
+    init_params(&pb);
+    pb.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_HARMONY_CHORD;
+    pb.value[PL_PARAM_HARMONY_VOICING] = 16.0f; /* Big Choir (8v) */
+    pb.value[PL_PARAM_MAX_VOICES] = 8.0f;
+    pb.value[PL_PARAM_MIDI_OUT_ENABLED] = 1.0f;
+    pb.value[PL_PARAM_MIDI_OUT_MODE] = (float)PL_MIDI_OUT_MODE_VOICES_MPE;
+    pb.value[PL_PARAM_MPE_OUT_BEND_RANGE] = 48.0f;
+
+    inst = make_instance(&pb, 256);
+    if (inst == NULL) {
+        check(0, "MI12.setup", "instance created");
+        return;
+    }
+    pl_instance_set_midi_out_poly_expr_16(inst, 1);
+
+    /* C major chord (C3/E3/G3 — note 69 A4 is NOT in C major!). */
+    evs[0] = mk_ev(0, PL_MIDIIN_NOTE_ON, 1, 48, 100, 0, 0, 0.0f);
+    evs[1] = mk_ev(0, PL_MIDIIN_NOTE_ON, 1, 52, 100, 0, 0, 0.0f);
+    evs[2] = mk_ev(0, PL_MIDIIN_NOTE_ON, 1, 55, 100, 0, 0, 0.0f);
+
+    for (bi = 0; bi < 80; ++bi) {
+        fill_sine(in, 256, 261.63, 0.30f, &phase); /* C4 */
+        run_block(inst, &pb, in, out, 256, (bi == 2) ? evs : NULL, (bi == 2) ? 3 : 0, oev,
+                  PL_INSTANCE_MAX_OUT_EVENTS, &nO);
+        key69CountInBlock = 0;
+        for (k = 0; k < nO; ++k) {
+            if (oev[k].event.type == PL_MIDI_NOTE_ON && oev[k].event.velocity > 0) {
+                realNotesSeen++;
+                if (oev[k].event.note == 69) key69CountInBlock++;
+            }
+        }
+        if (key69CountInBlock > maxKey69Simultaneous) maxKey69Simultaneous = key69CountInBlock;
+    }
+    {
+        PL_UiState uiEnd;
+        char msg[160];
+        pl_instance_get_ui(inst, &uiEnd);
+        snprintf(msg, sizeof(msg),
+                 "realNotes=%d maxKey69=%d voiced=%d active=%d chordRoot=%d mpeAct=%d",
+                 realNotesSeen, maxKey69Simultaneous, uiEnd.voiced, uiEnd.activeVoices,
+                 uiEnd.chordRootPc, uiEnd.midiOutActiveVoices);
+        check(realNotesSeen >= 8 && maxKey69Simultaneous == 0, "MI12.no_dummy_69", msg);
+    }
+
+    pl_instance_destroy(&inst);
+}
+
+/* ------------------------------------------------------------------------- */
+/* MI13 Expression-only overflow must NOT panic                             */
+/* ------------------------------------------------------------------------- */
+static void test_mi13(void)
+{
+    static const int kNotes[8] = {48, 50, 52, 53, 55, 57, 59, 60};
+    const int nExprEv = PL_INSTANCE_MAX_IN_EVENTS + 180;
+    const int nOnEv = PL_INSTANCE_MAX_IN_EVENTS + 40;
+    PL_ParamBlock pb;
+    PL_Instance* inst;
+    static float in[512], out[512];
+    PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+    static PL_MidiInEvent exprEv[PL_INSTANCE_MAX_IN_EVENTS + 180];
+    static PL_MidiInEvent onEv[PL_INSTANCE_MAX_IN_EVENTS + 40];
+    double phase = 0.0;
+    int nO = 0, bi, i, finite = 1, nonSilent = 0;
+    unsigned long long drop0, drop1;
+    PL_UiState ui;
+    double f1, exp1;
+
+    printf("\n[MI13] Expression-only overflow keeps voices (no panic)\n");
+    setup_poly(&pb, 3, 8, PL_MPE_IN_MODE_AUTO);
+    inst = make_instance(&pb, 512);
+    if (inst == NULL) {
+        check(0, "MI13.setup", "instance created");
+        return;
+    }
+
+    /* 1. Start 8 CLAP voices. */
+    for (i = 0; i < 8; ++i)
+        onEv[i] = mk_ev(0, PL_MIDIIN_NOTE_ON, i + 1, kNotes[i], 100, 0, i + 1, 0.0f);
+    fill_sine(in, 512, 220.0, 0.30f, &phase);
+    run_block(inst, &pb, in, out, 512, onEv, 8, oev, PL_INSTANCE_MAX_OUT_EVENTS, &nO);
+    for (bi = 0; bi < 10; ++bi) {
+        fill_sine(in, 512, 220.0, 0.30f, &phase);
+        run_block(inst, &pb, in, out, 512, NULL, 0, oev, PL_INSTANCE_MAX_OUT_EVENTS, &nO);
+    }
+    pl_instance_get_ui(inst, &ui);
+    check(ui.activeVoices == 8 && ui.midiInHeldVoices == 8, "MI13.start",
+          "8 CLAP voices active and held");
+
+    /* 2. PL_INSTANCE_MAX_IN_EVENTS + 180 expression events in ONE block; the
+     *    final event is a +2 st tuning for voice 1 and must survive. */
+    for (i = 0; i < nExprEv; ++i) {
+        const int v = i & 7;
+        if (i == nExprEv - 1)
+            exprEv[i] = mk_ev(0, PL_MIDIIN_NOTE_TUNING, 1, kNotes[0], 0, 0, 1, 2.0f);
+        else if ((i % 3) == 0)
+            exprEv[i] = mk_ev(0, PL_MIDIIN_NOTE_TUNING, v + 1, kNotes[v], 0, 0, v + 1, 0.5f);
+        else if ((i % 3) == 1)
+            exprEv[i] = mk_ev(0, PL_MIDIIN_NOTE_PRESSURE, v + 1, kNotes[v], 0, 0, v + 1, 0.4f);
+        else
+            exprEv[i] = mk_ev(0, PL_MIDIIN_NOTE_BRIGHTNESS, v + 1, kNotes[v], 0, 0, v + 1, 0.6f);
+    }
+    drop0 = pl_instance_dropped_events(inst, PL_EVENT_MIDI_IN);
+    fill_sine(in, 512, 220.0, 0.30f, &phase);
+    run_block(inst, &pb, in, out, 512, exprEv, nExprEv, oev, PL_INSTANCE_MAX_OUT_EVENTS, &nO);
+    if (!all_finite(out, 512)) finite = 0;
+    drop1 = pl_instance_dropped_events(inst, PL_EVENT_MIDI_IN);
+    pl_instance_get_ui(inst, &ui);
+    check(drop1 > drop0, "MI13.drops", "PL_EVENT_MIDI_IN drop counter increments");
+    check(ui.activeVoices == 8 && ui.midiInHeldVoices == 8, "MI13.no_panic",
+          "expression-only overflow: 8 active / 8 held, no panic");
+
+    /* 3. Following blocks stay finite/non-silent; voice 1 tracks +2 st. */
+    for (bi = 0; bi < 12; ++bi) {
+        double sum = 0.0;
+        fill_sine(in, 512, 220.0, 0.30f, &phase);
+        run_block(inst, &pb, in, out, 512, NULL, 0, oev, PL_INSTANCE_MAX_OUT_EVENTS, &nO);
+        if (!all_finite(out, 512)) finite = 0;
+        for (i = 0; i < 512; ++i)
+            sum += (double)out[i] * (double)out[i];
+        if (sqrt(sum / 512.0) > 1.0e-4) nonSilent++;
+    }
+    pl_instance_get_ui(inst, &ui);
+    f1 = find_voice_factor_for_note(&ui, kNotes[0]);
+    exp1 = expected_factor(kNotes[0], 2.0);
+    {
+        char detail[160];
+        snprintf(detail, sizeof(detail), "finite=%d nonSilent=%d centsErr=%.2f active=%d held=%d",
+                 finite, nonSilent, cents_err(f1, exp1), ui.activeVoices, ui.midiInHeldVoices);
+        check(finite && nonSilent == 12 && fabs(cents_err(f1, exp1)) <= 10.0, "MI13.audio", detail);
+    }
+
+    /* 4. Non-expression overflow (MAX + 40 NOTE_ON) MUST still safety-panic. */
+    for (i = 0; i < nOnEv; ++i) {
+        const int v = i & 7;
+        onEv[i] = mk_ev(0, PL_MIDIIN_NOTE_ON, v + 1, 40 + (i % 24), 100, 0, 1000 + i, 0.0f);
+    }
+    fill_sine(in, 512, 220.0, 0.30f, &phase);
+    run_block(inst, &pb, in, out, 512, onEv, nOnEv, oev, PL_INSTANCE_MAX_OUT_EVENTS, &nO);
+    pl_instance_get_ui(inst, &ui);
+    check(ui.midiInHeldVoices == 0, "MI13.nonexpr_panic",
+          "non-expression overflow still triggers safety panic (0 held)");
+    for (bi = 0; bi < 20; ++bi) {
+        memset(in, 0, sizeof(in));
+        run_block(inst, &pb, in, out, 512, NULL, 0, oev, PL_INSTANCE_MAX_OUT_EVENTS, &nO);
+        if (!all_finite(out, 512)) finite = 0;
+    }
+    pl_instance_get_ui(inst, &ui);
+    check(ui.activeVoices == 0 && ui.midiInHeldVoices == 0 && finite, "MI13.nonexpr_clear",
+          "no hanging notes after non-expression overflow panic");
+
+    pl_instance_destroy(&inst);
+}
+
+/* ------------------------------------------------------------------------- */
+/* MI14 Same-sample ON-before-OFF chord transitions + reattach startOrder    */
+/* ------------------------------------------------------------------------- */
+static void test_mi14(void)
+{
+    static const int kOld[8] = {36, 48, 53, 57, 60, 65, 69, 72};
+    PL_ParamBlock pb;
+    PL_Instance* inst;
+    float in[256], out[256];
+    PL_MidiInEvent evs[16];
+    PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+    double phase = 0.0;
+    int nO = 0, i, bi, has36 = 0;
+    PL_UiState ui;
+
+    printf("\n[MI14] Same-sample ON-before-OFF chord transition + reattach\n");
+    setup_poly(&pb, 3, 8, PL_MPE_IN_MODE_AUTO);
+    inst = make_instance(&pb, 256);
+    if (inst == NULL) {
+        check(0, "MI14.setup", "instance created");
+        return;
+    }
+
+    /* 1. Start 8 CLAP voices (chord A). */
+    for (i = 0; i < 8; ++i)
+        evs[i] = mk_ev(0, PL_MIDIIN_NOTE_ON, i + 1, kOld[i], 100, 0, i + 1, 0.0f);
+    fill_sine(in, 256, 220.0, 0.30f, &phase);
+    run_block(inst, &pb, in, out, 256, evs, 8, oev, PL_INSTANCE_MAX_OUT_EVENTS, &nO);
+    for (bi = 0; bi < 10; ++bi) {
+        fill_sine(in, 256, 220.0, 0.30f, &phase);
+        run_block(inst, &pb, in, out, 256, NULL, 0, oev, PL_INSTANCE_MAX_OUT_EVENTS, &nO);
+    }
+    pl_instance_get_ui(inst, &ui);
+    check(ui.activeVoices == 8 && ui.midiInHeldVoices == 8, "MI14.start",
+          "8 CLAP voices active and held");
+
+    /* 2. Same-sample transition matching Amazing Grace t=4.402s:
+     *    reattach pairs on c1..c3, ON(new) before OFF(old) on c4..c8. */
+    evs[0] = mk_ev(0, PL_MIDIIN_NOTE_OFF, 1, 36, 0, 0, 1, 0.0f);
+    evs[1] = mk_ev(0, PL_MIDIIN_NOTE_ON, 1, 36, 100, 0, 9, 0.0f);
+    evs[2] = mk_ev(0, PL_MIDIIN_NOTE_OFF, 2, 48, 0, 0, 2, 0.0f);
+    evs[3] = mk_ev(0, PL_MIDIIN_NOTE_ON, 2, 48, 100, 0, 10, 0.0f);
+    evs[4] = mk_ev(0, PL_MIDIIN_NOTE_OFF, 3, 53, 0, 0, 3, 0.0f);
+    evs[5] = mk_ev(0, PL_MIDIIN_NOTE_ON, 3, 53, 100, 0, 11, 0.0f);
+    evs[6] = mk_ev(0, PL_MIDIIN_NOTE_ON, 4, 60, 100, 0, 12, 0.0f);
+    evs[7] = mk_ev(0, PL_MIDIIN_NOTE_OFF, 4, 57, 0, 0, 4, 0.0f);
+    evs[8] = mk_ev(0, PL_MIDIIN_NOTE_ON, 5, 65, 100, 0, 13, 0.0f);
+    evs[9] = mk_ev(0, PL_MIDIIN_NOTE_OFF, 5, 60, 0, 0, 5, 0.0f);
+    evs[10] = mk_ev(0, PL_MIDIIN_NOTE_ON, 6, 69, 100, 0, 14, 0.0f);
+    evs[11] = mk_ev(0, PL_MIDIIN_NOTE_OFF, 6, 65, 0, 0, 6, 0.0f);
+    evs[12] = mk_ev(0, PL_MIDIIN_NOTE_ON, 7, 72, 100, 0, 15, 0.0f);
+    evs[13] = mk_ev(0, PL_MIDIIN_NOTE_OFF, 7, 69, 0, 0, 7, 0.0f);
+    evs[14] = mk_ev(0, PL_MIDIIN_NOTE_ON, 8, 77, 100, 0, 16, 0.0f);
+    evs[15] = mk_ev(0, PL_MIDIIN_NOTE_OFF, 8, 72, 0, 0, 8, 0.0f);
+    fill_sine(in, 256, 220.0, 0.30f, &phase);
+    run_block(inst, &pb, in, out, 256, evs, 16, oev, PL_INSTANCE_MAX_OUT_EVENTS, &nO);
+    for (bi = 0; bi < 30; ++bi) {
+        fill_sine(in, 256, 220.0, 0.30f, &phase);
+        run_block(inst, &pb, in, out, 256, NULL, 0, oev, PL_INSTANCE_MAX_OUT_EVENTS, &nO);
+    }
+    pl_instance_get_ui(inst, &ui);
+    for (i = 0; i < PL_MAX_VOICES; ++i)
+        if (ui.voiceNote[i] == 36 &&
+            (ui.voiceState[i] == PL_VOICE_ACTIVE || ui.voiceState[i] == PL_VOICE_PRIMING ||
+             ui.voiceState[i] == PL_VOICE_RELEASING))
+            has36 = 1;
+    {
+        char detail[160];
+        snprintf(detail, sizeof(detail), "active=%d held=%d has36=%d", ui.activeVoices,
+                 ui.midiInHeldVoices, has36);
+        check(ui.midiInHeldVoices == 8 && ui.activeVoices == 8 && has36, "MI14.transition", detail);
+    }
+    pl_instance_destroy(&inst);
+
+    /* 3. Zero-length note guard (same-sample ON + OFF, same identity). */
+    setup_poly(&pb, 3, 8, PL_MPE_IN_MODE_AUTO);
+    inst = make_instance(&pb, 256);
+    if (inst == NULL) {
+        check(0, "MI14b.setup", "instance created");
+        return;
+    }
+    evs[0] = mk_ev(0, PL_MIDIIN_NOTE_ON, 1, 60, 100, 0, 99, 0.0f);
+    evs[1] = mk_ev(0, PL_MIDIIN_NOTE_OFF, 1, 60, 0, 0, 99, 0.0f);
+    fill_sine(in, 256, 220.0, 0.30f, &phase);
+    run_block(inst, &pb, in, out, 256, evs, 2, oev, PL_INSTANCE_MAX_OUT_EVENTS, &nO);
+    pl_instance_get_ui(inst, &ui);
+    check(ui.midiInHeldVoices == 0, "MI14.zero_length",
+          "same-sample ON/OFF same identity is not reordered (0 held)");
+    pl_instance_destroy(&inst);
+}
+
+/* ------------------------------------------------------------------------- */
+/* MI15 Cold-start Formant=Preserve has no 200-ms direct-path glitch         */
+/* ------------------------------------------------------------------------- */
+static double mi15_centroid_proxy(const float* a, int n)
+{
+    double sxx = 0.0, sdd = 0.0;
+    int i;
+    if (a == NULL || n < 2) return 0.0;
+    for (i = 1; i < n; ++i) {
+        const double d = (double)a[i] - (double)a[i - 1];
+        sxx += (double)a[i] * (double)a[i];
+        sdd += d * d;
+    }
+    if (sxx <= 1.0e-12) return 0.0;
+    return sqrt(sdd / sxx);
+}
+
+static void mi15_run(int formantMode, double* earlyOut, double* steadyOut, int* finiteOut,
+                     double* earlyPeakOut, double* earlyDiffOut, double* steadyDiffOut)
+{
+    static float in[256], out[256];
+    static float rec[100 * 256];
+    PL_ParamBlock pb;
+    PL_Instance* inst;
+    PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+    PL_MidiInEvent evs[8];
+    double phase = 0.0;
+    int nO = 0, bi, i, k;
+
+    *earlyOut = 0.0;
+    *steadyOut = 0.0;
+    *finiteOut = 0;
+    *earlyPeakOut = 0.0;
+    *earlyDiffOut = 0.0;
+    *steadyDiffOut = 0.0;
+
+    setup_poly(&pb, 3, 8, PL_MPE_IN_MODE_AUTO);
+    pb.value[PL_PARAM_FORMANT_MODE] = (float)formantMode; /* 0=Off, 1=Preserve */
+    pb.value[PL_PARAM_FORMANT_MODEL] = 0.0f; /* Classic LPC */
+    inst = make_instance(&pb, 256);
+    if (inst == NULL) return;
+    *finiteOut = 1;
+
+    /* 60 ms of vocal input with zero notes active (idle pre-roll). */
+    for (bi = 0; bi < 12; ++bi) {
+        fill_vocal(in, 256, 220.0, &phase);
+        run_block(inst, &pb, in, out, 256, NULL, 0, oev, PL_INSTANCE_MAX_OUT_EVENTS, &nO);
+    }
+    /* Fresh 8-voice chord including a +12 st voice (note 81, A4 fixed ref). */
+    evs[0] = mk_ev(0, PL_MIDIIN_NOTE_ON, 1, 81, 100, 0, 1, 0.0f);
+    evs[1] = mk_ev(0, PL_MIDIIN_NOTE_ON, 2, 72, 100, 0, 2, 0.0f);
+    evs[2] = mk_ev(0, PL_MIDIIN_NOTE_ON, 3, 74, 100, 0, 3, 0.0f);
+    evs[3] = mk_ev(0, PL_MIDIIN_NOTE_ON, 4, 76, 100, 0, 4, 0.0f);
+    evs[4] = mk_ev(0, PL_MIDIIN_NOTE_ON, 5, 77, 100, 0, 5, 0.0f);
+    evs[5] = mk_ev(0, PL_MIDIIN_NOTE_ON, 6, 79, 100, 0, 6, 0.0f);
+    evs[6] = mk_ev(0, PL_MIDIIN_NOTE_ON, 7, 84, 100, 0, 7, 0.0f);
+    evs[7] = mk_ev(0, PL_MIDIIN_NOTE_ON, 8, 85, 100, 0, 8, 0.0f);
+    fill_vocal(in, 256, 220.0, &phase);
+    run_block(inst, &pb, in, out, 256, evs, 8, oev, PL_INSTANCE_MAX_OUT_EVENTS, &nO);
+    for (i = 0; i < 256; ++i)
+        rec[i] = out[i];
+    for (bi = 1; bi < 100; ++bi) {
+        fill_vocal(in, 256, 220.0, &phase);
+        run_block(inst, &pb, in, out, 256, NULL, 0, oev, PL_INSTANCE_MAX_OUT_EVENTS, &nO);
+        for (i = 0; i < 256; ++i)
+            rec[bi * 256 + i] = out[i];
+    }
+    for (k = 0; k < 100 * 256; ++k)
+        if (!isfinite(rec[k])) *finiteOut = 0;
+
+    {
+        double maxPeak = 0.0, maxDiff = 0.0, steadyMaxDiff = 0.0;
+        for (k = 1681; k < 5760; ++k) {
+            const double a = fabs((double)rec[k]);
+            const double d = fabs((double)rec[k] - (double)rec[k - 1]);
+            if (a > maxPeak) maxPeak = a;
+            if (d > maxDiff) maxDiff = d;
+        }
+        for (k = 19201; k < 24000; ++k) {
+            const double d = fabs((double)rec[k] - (double)rec[k - 1]);
+            if (d > steadyMaxDiff) steadyMaxDiff = d;
+        }
+        *earlyPeakOut = maxPeak;
+        *earlyDiffOut = maxDiff;
+        *steadyDiffOut = steadyMaxDiff;
+    }
+    *earlyOut = mi15_centroid_proxy(rec + 1680, 5760 - 1680);
+    *steadyOut = mi15_centroid_proxy(rec + 19200, 24000 - 19200);
+    pl_instance_destroy(&inst);
+}
+
+static void test_mi15(void)
+{
+    double pEarly = 0.0, pSteady = 0.0, oEarly = 0.0, oSteady = 0.0;
+    double pPeak = 0.0, pDiff = 0.0, pSteadyDiff = 0.0;
+    double oPeak = 0.0, oDiff = 0.0, oSteadyDiff = 0.0;
+    int pFin = 0, oFin = 0;
+
+    printf("\n[MI15] Cold-start Formant=Preserve: no 200-ms direct-path glitch\n");
+    mi15_run(1, &pEarly, &pSteady, &pFin, &pPeak, &pDiff, &pSteadyDiff);
+    mi15_run(0, &oEarly, &oSteady, &oFin, &oPeak, &oDiff, &oSteadyDiff);
+    {
+        char detail[220];
+        snprintf(detail, sizeof(detail),
+                 "P early=%.5f steady=%.5f peak=%.3f diff=%.3f/%.3f | Off early=%.5f steady=%.5f",
+                 pEarly, pSteady, pPeak, pDiff, pSteadyDiff, oEarly, oSteady);
+        printf("  INFO MI15 %s\n", detail);
+        check(pFin && oFin && pEarly > 0.0 && pSteady > 0.0 && oEarly > 0.0 && oSteady > 0.0,
+              "MI15.finite", "finite non-silent output in both runs");
+        check(pSteady < oSteady * 0.90, "MI15.steady_preserved",
+              "steady Preserve has lower spectral centroid than Off");
+        check(pEarly < oEarly * 0.90, "MI15.early_preserved",
+              "first 40..120 ms is already preserved (not the Off direct path)");
+        check(fabs(pEarly - pSteady) < fabs(pEarly - oEarly), "MI15.no_200ms_glitch",
+              "early Preserve tracks steady Preserve, not the Off direct path");
+        check(pPeak < 1.0 && pSteadyDiff > 0.0 && pDiff <= 3.0 * pSteadyDiff, "MI15.no_click",
+              "Preserve onset bounded, no click vs steady state");
+    }
+}
+
 int main(void)
 {
-    printf("PitchLab WP-87b MPE/CLAP-In tests (MI1..MI10)\n");
+    printf("PitchLab WP-87b MPE/CLAP-In tests (MI1..MI15)\n");
     test_mi1();
     test_mi2();
     test_mi3();
@@ -1069,6 +1547,11 @@ int main(void)
     test_mi8();
     test_mi9();
     test_mi10();
+    test_mi11();
+    test_mi12();
+    test_mi13();
+    test_mi14();
+    test_mi15();
     printf("\n%s (%d Fehler)\n", (g_failures == 0) ? "ALLE TESTS BESTANDEN" : "FEHLER", g_failures);
     return (g_failures == 0) ? 0 : 1;
 }

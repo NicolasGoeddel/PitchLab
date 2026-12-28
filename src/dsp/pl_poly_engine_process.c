@@ -1181,19 +1181,21 @@ static void poly_process_frame(PL_PolyEngine* eng, int nV, int humActive)
                                                 eng->detVoiced ? 1 : 0);
                 }
                 {
-                    int anyNeed = 0;
-                    for (vv = 0; vv < nV; vv++) {
-                        PL_Voice* vv_vo =
-                            pl_voice_pool_get_voice(eng->pool, vv);
-                        if (vv_vo == NULL)
-                            continue;
-                        if (!pl_voice_pool_voice_needs_process(eng->pool, vv))
-                            continue;
-                        if (modePreserve || modeRemove
-                            || vv_vo->formantWarm != 0
-                            || vv_vo->formantBlend < 1.0f) {
-                            anyNeed = 1;
-                            break;
+                    /* WP-87b polish: with an active formant mode the shared
+                     * analysis is kept warm even while no voice is active (cold
+                     * start / idle pre-roll), so fresh voice slots start on the
+                     * LPC path immediately instead of 200 ms direct-path.
+                     * Formant = Off keeps the per-voice check (zero analysis). */
+                    int anyNeed = (modePreserve || modeRemove) ? 1 : 0;
+                    if (!anyNeed) {
+                        for (vv = 0; vv < nV; vv++) {
+                            PL_Voice* vv_vo = pl_voice_pool_get_voice(eng->pool, vv);
+                            if (vv_vo == NULL) continue;
+                            if (!pl_voice_pool_voice_needs_process(eng->pool, vv)) continue;
+                            if (vv_vo->formantWarm != 0 || vv_vo->formantBlend < 1.0f) {
+                                anyNeed = 1;
+                                break;
+                            }
                         }
                     }
                     if (anyNeed) {

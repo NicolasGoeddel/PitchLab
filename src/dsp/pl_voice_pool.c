@@ -182,8 +182,10 @@ int pl_vp_can_reattach_same_note(const PL_VoicePool* pool, const PL_Voice* vo, i
 /* WP-119: holt eine kurzzeitig in PL_VOICE_RELEASING befindliche Stimme
  * derselben Note bruchlos in denselben Slot zurueck (kein DSP-Reset, kein
  * Priming, kein Humanizer-Retrigger). Gilt auch bei aktivem Per-Voice-ADSR:
- * die Envelope setzt an der vor Note-Off aktiven Stufe nahtlos fort. */
-void pl_vp_reattach_releasing(const PL_VoicePool* pool, PL_Voice* vo, int vel, float factor)
+ * die Envelope setzt an der vor Note-Off aktiven Stufe nahtlos fort.
+ * WP-87b polish: refresh startOrder so a same-sample reattach counts as "new"
+ * for subsequent voice stealing (no stale oldest-age kill). */
+void pl_vp_reattach_releasing(PL_VoicePool* pool, PL_Voice* vo, int vel, float factor)
 {
     if (vo->gain < 0.0f) vo->gain = 0.0f;
     if (vo->gain > 1.0f) vo->gain = 1.0f;
@@ -198,6 +200,7 @@ void pl_vp_reattach_releasing(const PL_VoicePool* pool, PL_Voice* vo, int vel, f
     vo->pendingIsHeldVoice = 0;
     vo->releaseAgeMs = 0.0f;
     vo->releaseSamples = 0;
+    vo->startOrder = ++pool->orderCounter;
     /* Kurze 10-ms-Anticlick-Rampe statt 85-ms-Kaltstart, falls der Pegel
      * waehrend einer 1..15-ms-Luecke bereits leicht abgefallen ist. */
     vo->gainInc = (pool->primeFadeInc > 0.0f) ? pool->primeFadeInc : vo->attackInc;
@@ -398,15 +401,31 @@ void pl_vp_reset_all_factors(PL_Voice* vo, float factor)
         pl_multires_voice_reset_factor(vo->multiresLpc, factor);
 }
 
+/* WP-87b polish: shared start state for the formant path (reused AND fresh
+ * voice slots). When a formant mode is active AND the shared LPC analysis is
+ * already full, the voice starts directly on the LPC path (formantWarm == -1
+ * keeps btgt at 0.0f, so no 200-ms direct-path pre-roll). Otherwise it starts
+ * on the direct path with the original warm-up. */
+void pl_vp_init_formant_path(const PL_VoicePool* pool, PL_Voice* vo)
+{
+    const int modeActive = SPARTA_PITCH_SHIFT_FORMANT_PRESERVES(pool->formantMode) ||
+                           (pool->formantMode == SPARTA_PITCH_SHIFT_FORMANT_REMOVE);
+    const int sharedFull = (pool->lpcShared != NULL) && pl_lpc_shared_window_full(pool->lpcShared);
+    if (modeActive && sharedFull) {
+        vo->formantBlend = 0.0f;
+        vo->formantWarm = -1;
+    } else {
+        vo->formantBlend = 1.0f;
+        vo->formantWarm = 0;
+    }
+}
+
 /* Setzt alle DSP-Puffer und Formant-Zustaende einer Stimme sauber auf null
  * zurueck (allokationsfrei, Audio-Thread). Laeuft bei MIDI Note-On auf einer
  * zuvor benutzten Stimme sowie beim Abschluss eines Voice-Steals. */
 void pl_vp_reset_dsp_state(const PL_VoicePool* pool, PL_Voice* vo,
                                   float factor)
 {
-    int modeActive;
-    int sharedFull;
-
     if (pool == NULL || vo == NULL)
         return;
 
@@ -454,19 +473,7 @@ void pl_vp_reset_dsp_state(const PL_VoicePool* pool, PL_Voice* vo,
     vo->warmPathRms = 0.0f;
     vo->lastActiveFormant = 0;
 
-    modeActive = SPARTA_PITCH_SHIFT_FORMANT_PRESERVES(pool->formantMode)
-                 || (pool->formantMode == SPARTA_PITCH_SHIFT_FORMANT_REMOVE);
-    sharedFull = (pool->lpcShared != NULL)
-                 && pl_lpc_shared_window_full(pool->lpcShared);
-    if (modeActive && sharedFull) {
-        /* Gemeinsame Analyse laeuft bereits: direkt auf dem LPC-Pfad starten
-         * (formantWarm == -1 haelt btgt auf 0.0f, ohne 200 ms Vorlauf). */
-        vo->formantBlend = 0.0f;
-        vo->formantWarm = -1;
-    } else {
-        vo->formantBlend = 1.0f;
-        vo->formantWarm = 0;
-    }
+    pl_vp_init_formant_path(pool, vo);
 
     pl_vp_reset_all_factors(vo, factor);
 }
