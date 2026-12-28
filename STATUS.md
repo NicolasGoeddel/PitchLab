@@ -28,6 +28,7 @@ Umgesetzt in 5 Phasen (Phasen 1–5B: `f1c5f41`, `04461df`, `aebeb56`, `e4e50c8`
   - Opt-in `-DPL_ENABLE_RTSAN=ON` (`make test-rtsan`, Clang >= 20 / AppleClang >= 17) mit `PL_RT_NONBLOCKING` auf `pl_instance_begin_block`, `pl_instance_process` und `PitchLabDpfPlugin::processCore` (Scharfschaltung per `malloc`-Probe bewiesen; **0 RTSan-Verstöße** über alle 116 Core-Tests).
   - `O6.subnormals` in `tests/overload_test.c` (alle 5 Motoren mit abgeschaltetem SSE-FTZ/DAZ: **0 Subnormals, 0 NaN/Inf**) und `X8.mono_sum` in `tests/mixer_test.c` (50 % / 100 % Wet Stereo-Spread-Monokompatibilität).
   - Live-Badge `Plugin Validation` + Format-Badges (`VST3 pluginval ≥5`, `CLAP clap-validator`, `AU auval -strict`) und Abschnitt `Validation & Quality` in `README.md`.
+  - **Live-Code-Coverage-Badge (`662fe3b`, `.github/workflows/ci.yml`, `README.md`):** `coverage`-Job schreibt `gcovr --json-summary` und publiziert Shields.io-Endpoint-JSON (`coverage.json`) strikt bei `push` auf `main` auf den eigenen Orphan-Branch `badges` (ohne Drittanbieter-Account, `gh-pages` unberührt); `README.md` zeigt `C11 Coverage` live und pinnt `?branch=main` an `CI`/`Plugin Validation`.
 
 **Verifikation (2026-12-28):**
 - Lokal: `make` clean, `make test` (**116/116 PASS**), `make test-dpf` ASan/UBSan (**3/3 PASS**), `make test-rtsan` Clang 23 RTSan (**116/116 PASS**), `make validate` (**CLAP 35/0 + VST3 L5 17/0 PASS**), `make validate-strict` (**VST3 L10 25/0 + L5-GUI 21/0 + CLAP-Fuzz 2m 0 Fehler**).

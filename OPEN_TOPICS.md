@@ -50,7 +50,6 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
 ### C. Code-Hygiene, CI-Politur & Langfrist-Ausblick (`v2.0`)
 
 - **Post-1.x-Cleanup & CI-Politur (`⬜`, Aufwand S–M):**
-  - **Code-Coverage-Badge in `README.md` (`⬜`, Aufwand S):** Auf Basis des bereits laufenden `gcovr`-Jobs in `.github/workflows/ci.yml` ein Coverage-Badge im `shields.io`-Stil ergänzen (z. B. `gcovr --json-summary` → Shields-Endpoint-JSON auf `gh-pages` ohne Drittanbieter-Account).
   - **`WP-80` & Formant-Test-Metrik (`⬜`, Aufwand S–M):** Namenskonventionen/`SAF_`-Reste/Include-Bereinigung und Härtung der Formant-Test-Metrik (`P2 −12 HT`, siehe [`ROADMAP.md`](ROADMAP.md) § 6).
   - **DPF-Upstream-Nachverfolgung (optional, `⬜`, Aufwand S):** Upstream-Issue / PR bei `DISTRHO/DPF` eröffnen, damit `DistrhoPluginCLAP.cpp` native `CLAP_NOTE_DIALECT_CLAP`-Events (In & Out) direkt unterstützt und `hosts/dpf/DpfClapNoteExprBridge.cpp` langfristig ablösen kann.
   - **Code-Formatting Voll-Reformat & harter CI-Check (`⬜`, Aufwand M):** Einmaliges Voll-Reformat aller eigenen C/C++-Dateien (`src/`, `hosts/dpf/`, `tests/`; `src/core/pl_params.c` bleibt in `.clang-format-ignore`) per `.clang-format`, Anlage einer `.git-blame-ignore-revs` für sauberes `git blame` und Umstellung des PR-Diff-Format-Checks auf harten Voll-Check mit gepinnter `clang-format`-Version (CachyOS `23.1.7` vs. GitHub Ubuntu `21.1.6` Drift beachten!).
