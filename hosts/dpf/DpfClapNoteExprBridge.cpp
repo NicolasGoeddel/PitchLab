@@ -37,19 +37,239 @@ struct ClapBridgeBox
     clap_plugin_t pub; /* MUST be first: standard-layout, offset 0 */
     const clap_plugin_t* inner;
     const clap_host_t* host;
+    clap_host_t proxyHost;
     const clap_plugin_note_ports_t* innerNotePorts;
+    const clap_plugin_latency_t* innerLatency;
+    const clap_plugin_state_t* innerState;
+    const clap_host_params_t* realHostParams;
+    const clap_host_thread_check_t* realHostThreadCheck;
+    const clap_host_latency_t* realHostLatency;
+    const clap_host_gui_t* realHostGui;
+    const clap_host_timer_support_t* realHostTimerSupport;
     bool hostSupportsClapExpr;
+    bool inActivate;
+    bool hasActivatedOnce;
+    bool latencyDirty;
+    uint32_t lastActivatedLatency;
     DISTRHO_NAMESPACE::PitchLabDpfPlugin* plPlugin;
     ClapNoteExprTranslator translator;
 
     ClapBridgeBox() noexcept
-        : pub{}, inner(nullptr), host(nullptr), innerNotePorts(nullptr),
-          hostSupportsClapExpr(false), plPlugin(nullptr)
+        : pub{}, inner(nullptr), host(nullptr), proxyHost{}, innerNotePorts(nullptr),
+          innerLatency(nullptr), innerState(nullptr), realHostParams(nullptr),
+          realHostThreadCheck(nullptr), realHostLatency(nullptr), realHostGui(nullptr),
+          realHostTimerSupport(nullptr), hostSupportsClapExpr(false), inActivate(false),
+          hasActivatedOnce(false), latencyDirty(false), lastActivatedLatency(0u), plPlugin(nullptr)
     {
     }
 };
 
 static_assert(offsetof(ClapBridgeBox, pub) == 0, "ClapBridgeBox::pub must be first");
+
+ClapBridgeBox* boxFromHost(const clap_host_t* const host) noexcept
+{
+    return (host != nullptr) ? static_cast<ClapBridgeBox*>(host->host_data) : nullptr;
+}
+
+/* --- clap_host_t proxy (keeps &proxyHost valid & gates latency->changed) --- */
+
+void CLAP_ABI proxyHostParamsRescan(const clap_host_t* const h, clap_param_rescan_flags flags)
+{
+    ClapBridgeBox* const box = boxFromHost(h);
+    if (box != nullptr && box->realHostParams != nullptr && box->realHostParams->rescan != nullptr)
+        box->realHostParams->rescan(box->host, flags);
+}
+
+void CLAP_ABI proxyHostParamsClear(const clap_host_t* const h, clap_id param_id,
+                                   clap_param_clear_flags flags)
+{
+    ClapBridgeBox* const box = boxFromHost(h);
+    if (box != nullptr && box->realHostParams != nullptr && box->realHostParams->clear != nullptr)
+        box->realHostParams->clear(box->host, param_id, flags);
+}
+
+void CLAP_ABI proxyHostParamsRequestFlush(const clap_host_t* const h)
+{
+    ClapBridgeBox* const box = boxFromHost(h);
+    if (box != nullptr && box->realHostParams != nullptr &&
+        box->realHostParams->request_flush != nullptr)
+        box->realHostParams->request_flush(box->host);
+}
+
+const clap_host_params_t proxyHostParams = {proxyHostParamsRescan, proxyHostParamsClear,
+                                            proxyHostParamsRequestFlush};
+
+bool CLAP_ABI proxyHostThreadCheckIsMain(const clap_host_t* const h)
+{
+    const ClapBridgeBox* const box = boxFromHost(h);
+    if (box != nullptr && box->realHostThreadCheck != nullptr &&
+        box->realHostThreadCheck->is_main_thread != nullptr)
+        return box->realHostThreadCheck->is_main_thread(box->host);
+    return false;
+}
+
+bool CLAP_ABI proxyHostThreadCheckIsAudio(const clap_host_t* const h)
+{
+    const ClapBridgeBox* const box = boxFromHost(h);
+    if (box != nullptr && box->realHostThreadCheck != nullptr &&
+        box->realHostThreadCheck->is_audio_thread != nullptr)
+        return box->realHostThreadCheck->is_audio_thread(box->host);
+    return false;
+}
+
+const clap_host_thread_check_t proxyHostThreadCheck = {proxyHostThreadCheckIsMain,
+                                                       proxyHostThreadCheckIsAudio};
+
+void CLAP_ABI proxyHostLatencyChanged(const clap_host_t* const h)
+{
+    ClapBridgeBox* const box = boxFromHost(h);
+    if (box == nullptr) return;
+    if (box->inActivate) {
+        if (box->realHostLatency != nullptr && box->realHostLatency->changed != nullptr)
+            box->realHostLatency->changed(box->host);
+        box->latencyDirty = false;
+    }
+    else {
+        box->latencyDirty = true;
+    }
+}
+
+const clap_host_latency_t proxyHostLatency = {proxyHostLatencyChanged};
+
+void CLAP_ABI proxyHostGuiResizeHintsChanged(const clap_host_t* const h)
+{
+    ClapBridgeBox* const box = boxFromHost(h);
+    if (box != nullptr && box->realHostGui != nullptr &&
+        box->realHostGui->resize_hints_changed != nullptr)
+        box->realHostGui->resize_hints_changed(box->host);
+}
+
+bool CLAP_ABI proxyHostGuiRequestResize(const clap_host_t* const h, uint32_t width, uint32_t height)
+{
+    ClapBridgeBox* const box = boxFromHost(h);
+    if (box != nullptr && box->realHostGui != nullptr &&
+        box->realHostGui->request_resize != nullptr)
+        return box->realHostGui->request_resize(box->host, width, height);
+    return false;
+}
+
+bool CLAP_ABI proxyHostGuiRequestShow(const clap_host_t* const h)
+{
+    ClapBridgeBox* const box = boxFromHost(h);
+    if (box != nullptr && box->realHostGui != nullptr && box->realHostGui->request_show != nullptr)
+        return box->realHostGui->request_show(box->host);
+    return false;
+}
+
+bool CLAP_ABI proxyHostGuiRequestHide(const clap_host_t* const h)
+{
+    ClapBridgeBox* const box = boxFromHost(h);
+    if (box != nullptr && box->realHostGui != nullptr && box->realHostGui->request_hide != nullptr)
+        return box->realHostGui->request_hide(box->host);
+    return false;
+}
+
+void CLAP_ABI proxyHostGuiClosed(const clap_host_t* const h, bool was_destroyed)
+{
+    ClapBridgeBox* const box = boxFromHost(h);
+    if (box != nullptr && box->realHostGui != nullptr && box->realHostGui->closed != nullptr)
+        box->realHostGui->closed(box->host, was_destroyed);
+}
+
+const clap_host_gui_t proxyHostGui = {proxyHostGuiResizeHintsChanged, proxyHostGuiRequestResize,
+                                      proxyHostGuiRequestShow, proxyHostGuiRequestHide,
+                                      proxyHostGuiClosed};
+
+bool CLAP_ABI proxyHostTimerRegister(const clap_host_t* const h, uint32_t period_ms,
+                                     clap_id* const timer_id)
+{
+    ClapBridgeBox* const box = boxFromHost(h);
+    if (box != nullptr && box->realHostTimerSupport != nullptr &&
+        box->realHostTimerSupport->register_timer != nullptr)
+        return box->realHostTimerSupport->register_timer(box->host, period_ms, timer_id);
+    return false;
+}
+
+bool CLAP_ABI proxyHostTimerUnregister(const clap_host_t* const h, clap_id timer_id)
+{
+    ClapBridgeBox* const box = boxFromHost(h);
+    if (box != nullptr && box->realHostTimerSupport != nullptr &&
+        box->realHostTimerSupport->unregister_timer != nullptr)
+        return box->realHostTimerSupport->unregister_timer(box->host, timer_id);
+    return false;
+}
+
+const clap_host_timer_support_t proxyHostTimerSupport = {proxyHostTimerRegister,
+                                                         proxyHostTimerUnregister};
+
+const void* CLAP_ABI proxyHostGetExtension(const clap_host_t* const host,
+                                           const char* const extension_id)
+{
+    ClapBridgeBox* const box = boxFromHost(host);
+    if (box == nullptr || box->host == nullptr || box->host->get_extension == nullptr ||
+        extension_id == nullptr)
+        return nullptr;
+
+    if (std::strcmp(extension_id, CLAP_EXT_PARAMS) == 0) {
+        const clap_host_params_t* const ext = static_cast<const clap_host_params_t*>(
+            box->host->get_extension(box->host, extension_id));
+        if (ext == nullptr) return nullptr;
+        box->realHostParams = ext;
+        return &proxyHostParams;
+    }
+    if (std::strcmp(extension_id, CLAP_EXT_THREAD_CHECK) == 0) {
+        const clap_host_thread_check_t* const ext = static_cast<const clap_host_thread_check_t*>(
+            box->host->get_extension(box->host, extension_id));
+        if (ext == nullptr) return nullptr;
+        box->realHostThreadCheck = ext;
+        return &proxyHostThreadCheck;
+    }
+    if (std::strcmp(extension_id, CLAP_EXT_LATENCY) == 0) {
+        const clap_host_latency_t* const ext = static_cast<const clap_host_latency_t*>(
+            box->host->get_extension(box->host, extension_id));
+        if (ext == nullptr) return nullptr;
+        box->realHostLatency = ext;
+        return &proxyHostLatency;
+    }
+    if (std::strcmp(extension_id, CLAP_EXT_GUI) == 0) {
+        const clap_host_gui_t* const ext =
+            static_cast<const clap_host_gui_t*>(box->host->get_extension(box->host, extension_id));
+        if (ext == nullptr) return nullptr;
+        box->realHostGui = ext;
+        return &proxyHostGui;
+    }
+    if (std::strcmp(extension_id, CLAP_EXT_TIMER_SUPPORT) == 0) {
+        const clap_host_timer_support_t* const ext = static_cast<const clap_host_timer_support_t*>(
+            box->host->get_extension(box->host, extension_id));
+        if (ext == nullptr) return nullptr;
+        box->realHostTimerSupport = ext;
+        return &proxyHostTimerSupport;
+    }
+
+    /* Never return an unwrapped real host extension pointer. */
+    return nullptr;
+}
+
+void CLAP_ABI proxyHostRequestRestart(const clap_host_t* const h)
+{
+    ClapBridgeBox* const box = boxFromHost(h);
+    if (box != nullptr && box->host != nullptr && box->host->request_restart != nullptr)
+        box->host->request_restart(box->host);
+}
+
+void CLAP_ABI proxyHostRequestProcess(const clap_host_t* const h)
+{
+    ClapBridgeBox* const box = boxFromHost(h);
+    if (box != nullptr && box->host != nullptr && box->host->request_process != nullptr)
+        box->host->request_process(box->host);
+}
+
+void CLAP_ABI proxyHostRequestCallback(const clap_host_t* const h)
+{
+    ClapBridgeBox* const box = boxFromHost(h);
+    if (box != nullptr && box->host != nullptr && box->host->request_callback != nullptr)
+        box->host->request_callback(box->host);
+}
 
 ClapBridgeBox* boxFromPlugin(const clap_plugin_t* const plugin) noexcept
 {
@@ -108,6 +328,54 @@ bool CLAP_ABI bridgeTryPush(const clap_output_events_t* const list,
     return bridgePushToHost(const_cast<clap_output_events_t*>(pc->hostOut), ev);
 }
 
+/* --- state extension: coalesce short reads for DPF's stateLoad() --------- */
+
+struct BufferedIStreamCtx
+{
+    const clap_istream_t* src;
+};
+
+int64_t CLAP_ABI bridgeBufferedIStreamRead(const clap_istream_t* const stream, void* const buffer,
+                                           uint64_t size)
+{
+    const BufferedIStreamCtx* const ctx =
+        (stream != nullptr) ? static_cast<const BufferedIStreamCtx*>(stream->ctx) : nullptr;
+    if (ctx == nullptr || ctx->src == nullptr || ctx->src->read == nullptr || buffer == nullptr)
+        return -1;
+
+    uint8_t* const dst = static_cast<uint8_t*>(buffer);
+    uint64_t total = 0u;
+    while (total < size) {
+        const int64_t n = ctx->src->read(ctx->src, dst + total, size - total);
+        if (n < 0) return (total > 0u) ? static_cast<int64_t>(total) : n;
+        if (n == 0) break;
+        total += static_cast<uint64_t>(n);
+    }
+    return static_cast<int64_t>(total);
+}
+
+bool CLAP_ABI bridgeStateSave(const clap_plugin_t* const plugin, const clap_ostream_t* const stream)
+{
+    const ClapBridgeBox* const box = constBoxFromPlugin(plugin);
+    if (box == nullptr || box->innerState == nullptr || box->innerState->save == nullptr)
+        return false;
+    return box->innerState->save(box->inner, stream);
+}
+
+bool CLAP_ABI bridgeStateLoad(const clap_plugin_t* const plugin, const clap_istream_t* const stream)
+{
+    const ClapBridgeBox* const box = constBoxFromPlugin(plugin);
+    if (box == nullptr || box->innerState == nullptr || box->innerState->load == nullptr ||
+        stream == nullptr)
+        return false;
+
+    BufferedIStreamCtx ctx{stream};
+    const clap_istream_t bufferedStream = {&ctx, bridgeBufferedIStreamRead};
+    return box->innerState->load(box->inner, &bufferedStream);
+}
+
+const clap_plugin_state_t bridgeState = {bridgeStateSave, bridgeStateLoad};
+
 /* --- note ports extension: output advertises native CLAP expressions ------ */
 
 uint32_t CLAP_ABI bridgeNotePortsCount(const clap_plugin_t* const plugin, bool is_input)
@@ -141,7 +409,36 @@ bool CLAP_ABI bridgeInit(const clap_plugin_t* const plugin)
 {
     ClapBridgeBox* const box = boxFromPlugin(plugin);
     if (box == nullptr || box->inner == nullptr || box->inner->init == nullptr) return false;
-    return box->inner->init(box->inner);
+    if (!box->inner->init(box->inner)) return false;
+
+    if (box->inner->get_extension != nullptr) {
+        box->innerNotePorts = static_cast<const clap_plugin_note_ports_t*>(
+            box->inner->get_extension(box->inner, CLAP_EXT_NOTE_PORTS));
+        box->innerLatency = static_cast<const clap_plugin_latency_t*>(
+            box->inner->get_extension(box->inner, CLAP_EXT_LATENCY));
+        box->innerState = static_cast<const clap_plugin_state_t*>(
+            box->inner->get_extension(box->inner, CLAP_EXT_STATE));
+    }
+
+    /* Standard CLAP default: hosts normally support native CLAP note events
+     * unless they explicitly advertise a dialect mask without it.
+     * Query host extensions only after init() has returned true. */
+    box->hostSupportsClapExpr = true;
+    if (box->host != nullptr && box->host->get_extension != nullptr) {
+        const clap_host_note_ports_t* const hostNotePorts =
+            static_cast<const clap_host_note_ports_t*>(
+                box->host->get_extension(box->host, CLAP_EXT_NOTE_PORTS));
+        if (hostNotePorts != nullptr && hostNotePorts->supported_dialects != nullptr) {
+            box->hostSupportsClapExpr =
+                (hostNotePorts->supported_dialects(box->host) & CLAP_NOTE_DIALECT_CLAP) != 0;
+        }
+    }
+    if (box->plPlugin != nullptr)
+        box->plPlugin->setClapNativePolyExpr(box->hostSupportsClapExpr);
+    else
+        box->hostSupportsClapExpr = false;
+
+    return true;
 }
 
 void CLAP_ABI bridgeDestroy(const clap_plugin_t* const plugin)
@@ -157,7 +454,25 @@ bool CLAP_ABI bridgeActivate(const clap_plugin_t* const plugin, double sample_ra
 {
     ClapBridgeBox* const box = boxFromPlugin(plugin);
     if (box == nullptr || box->inner == nullptr || box->inner->activate == nullptr) return false;
-    return box->inner->activate(box->inner, sample_rate, min_frames_count, max_frames_count);
+
+    box->inActivate = true;
+    const bool ok =
+        box->inner->activate(box->inner, sample_rate, min_frames_count, max_frames_count);
+    if (ok) {
+        const uint32_t curLat = (box->innerLatency != nullptr && box->innerLatency->get != nullptr)
+                                    ? box->innerLatency->get(box->inner)
+                                    : 0u;
+        if ((box->latencyDirty || (box->hasActivatedOnce && curLat != box->lastActivatedLatency)) &&
+            box->realHostLatency != nullptr && box->realHostLatency->changed != nullptr)
+        {
+            box->realHostLatency->changed(box->host);
+        }
+        box->lastActivatedLatency = curLat;
+        box->hasActivatedOnce = true;
+        box->latencyDirty = false;
+    }
+    box->inActivate = false;
+    return ok;
 }
 
 void CLAP_ABI bridgeDeactivate(const clap_plugin_t* const plugin)
@@ -380,6 +695,7 @@ const void* CLAP_ABI bridgeGetExtension(const clap_plugin_t* const plugin, const
     const ClapBridgeBox* const box = constBoxFromPlugin(plugin);
     if (box == nullptr || id == nullptr) return nullptr;
     if (std::strcmp(id, CLAP_EXT_NOTE_PORTS) == 0) return &bridgeNotePorts;
+    if (std::strcmp(id, CLAP_EXT_STATE) == 0 && box->innerState != nullptr) return &bridgeState;
     if (box->inner != nullptr && box->inner->get_extension != nullptr)
         return box->inner->get_extension(box->inner, id);
     return nullptr;
@@ -417,41 +733,38 @@ const clap_plugin_t* CLAP_ABI bridgeCreatePlugin(const clap_plugin_factory_t* co
     const clap_plugin_factory_t* const inner = innerFactory();
     if (inner == nullptr || inner->create_plugin == nullptr) return nullptr;
 
-    pldpf::clapBridgeBeginCreate();
-    const clap_plugin_t* const innerPlugin = inner->create_plugin(inner, host, plugin_id);
-    DISTRHO_NAMESPACE::PitchLabDpfPlugin* const plPlugin = pldpf::clapBridgeEndCreate();
-    if (innerPlugin == nullptr) return nullptr;
-
     ClapBridgeBox* const box = new (std::nothrow) ClapBridgeBox();
-    if (box == nullptr) {
-        if (innerPlugin->destroy != nullptr) innerPlugin->destroy(innerPlugin);
+    if (box == nullptr) return nullptr;
+
+    box->host = host;
+    if (host != nullptr) {
+        box->proxyHost.clap_version = host->clap_version;
+        box->proxyHost.name = host->name;
+        box->proxyHost.vendor = host->vendor;
+        box->proxyHost.url = host->url;
+        box->proxyHost.version = host->version;
+    }
+    else {
+        box->proxyHost.clap_version = CLAP_VERSION;
+    }
+    box->proxyHost.host_data = box;
+    box->proxyHost.get_extension = proxyHostGetExtension;
+    box->proxyHost.request_restart = proxyHostRequestRestart;
+    box->proxyHost.request_process = proxyHostRequestProcess;
+    box->proxyHost.request_callback = proxyHostRequestCallback;
+
+    pldpf::clapBridgeBeginCreate();
+    const clap_plugin_t* const innerPlugin =
+        inner->create_plugin(inner, &box->proxyHost, plugin_id);
+    DISTRHO_NAMESPACE::PitchLabDpfPlugin* const plPlugin = pldpf::clapBridgeEndCreate();
+    if (innerPlugin == nullptr) {
+        delete box;
         return nullptr;
     }
 
     box->inner = innerPlugin;
-    box->host = host;
     box->plPlugin = plPlugin;
-    box->innerNotePorts = static_cast<const clap_plugin_note_ports_t*>(
-        (innerPlugin->get_extension != nullptr)
-            ? innerPlugin->get_extension(innerPlugin, CLAP_EXT_NOTE_PORTS)
-            : nullptr);
-
-    /* Standard CLAP default: hosts normally support native CLAP note events
-     * unless they explicitly advertise a dialect mask without it. */
-    box->hostSupportsClapExpr = true;
-    if (host != nullptr && host->get_extension != nullptr) {
-        const clap_host_note_ports_t* const hostNotePorts =
-            static_cast<const clap_host_note_ports_t*>(
-                host->get_extension(host, CLAP_EXT_NOTE_PORTS));
-        if (hostNotePorts != nullptr && hostNotePorts->supported_dialects != nullptr) {
-            box->hostSupportsClapExpr =
-                (hostNotePorts->supported_dialects(host) & CLAP_NOTE_DIALECT_CLAP) != 0;
-        }
-    }
-    if (plPlugin != nullptr)
-        plPlugin->setClapNativePolyExpr(box->hostSupportsClapExpr);
-    else
-        box->hostSupportsClapExpr = false;
+    box->hostSupportsClapExpr = false;
 
     box->pub = *innerPlugin;
     box->pub.init = bridgeInit;

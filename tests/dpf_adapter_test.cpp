@@ -29,6 +29,7 @@
 #include "clap/entry.h"
 #include "clap/events.h"
 #include "clap/ext/audio-ports.h"
+#include "clap/ext/latency.h"
 #include "clap/ext/note-ports.h"
 #include "clap/ext/params.h"
 #include "clap/host.h"
@@ -3883,14 +3884,68 @@ bool CLAP_ABI dpf24OutPush(const clap_output_events_t*, const clap_event_header_
     return true;
 }
 
-const void* CLAP_ABI dpf24HostGetExtension(const clap_host_t*, const char*)
+struct Dpf24AbiHostState
 {
+    bool initialized = false;
+    bool inActivate = false;
+    uint32_t hostCallbacksBeforeInit = 0u;
+    uint32_t latencyChangedOutsideActivate = 0u;
+    uint32_t latencyChangedInsideActivate = 0u;
+};
+
+uint32_t CLAP_ABI dpf24HostNotePortsSupportedDialects(const clap_host_t* host)
+{
+    Dpf24AbiHostState* const st =
+        (host != nullptr) ? static_cast<Dpf24AbiHostState*>(host->host_data) : nullptr;
+    if (st != nullptr && !st->initialized) ++st->hostCallbacksBeforeInit;
+    return CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI | CLAP_NOTE_DIALECT_MIDI_MPE;
+}
+
+void CLAP_ABI dpf24HostLatencyChanged(const clap_host_t* host)
+{
+    Dpf24AbiHostState* const st =
+        (host != nullptr) ? static_cast<Dpf24AbiHostState*>(host->host_data) : nullptr;
+    if (st == nullptr) return;
+    if (!st->initialized) ++st->hostCallbacksBeforeInit;
+    if (st->inActivate)
+        ++st->latencyChangedInsideActivate;
+    else
+        ++st->latencyChangedOutsideActivate;
+}
+
+const clap_host_note_ports_t dpf24HostNotePorts = {dpf24HostNotePortsSupportedDialects, nullptr};
+const clap_host_latency_t dpf24HostLatency = {dpf24HostLatencyChanged};
+
+const void* CLAP_ABI dpf24HostGetExtension(const clap_host_t* host, const char* extensionId)
+{
+    Dpf24AbiHostState* const st =
+        (host != nullptr) ? static_cast<Dpf24AbiHostState*>(host->host_data) : nullptr;
+    if (st != nullptr && !st->initialized) ++st->hostCallbacksBeforeInit;
+    if (extensionId != nullptr) {
+        if (std::strcmp(extensionId, CLAP_EXT_NOTE_PORTS) == 0) return &dpf24HostNotePorts;
+        if (std::strcmp(extensionId, CLAP_EXT_LATENCY) == 0) return &dpf24HostLatency;
+    }
     return nullptr;
 }
 
-void CLAP_ABI dpf24HostRequestRestart(const clap_host_t*) {}
-void CLAP_ABI dpf24HostRequestProcess(const clap_host_t*) {}
-void CLAP_ABI dpf24HostRequestCallback(const clap_host_t*) {}
+void CLAP_ABI dpf24HostRequestRestart(const clap_host_t* host)
+{
+    Dpf24AbiHostState* const st =
+        (host != nullptr) ? static_cast<Dpf24AbiHostState*>(host->host_data) : nullptr;
+    if (st != nullptr && !st->initialized) ++st->hostCallbacksBeforeInit;
+}
+void CLAP_ABI dpf24HostRequestProcess(const clap_host_t* host)
+{
+    Dpf24AbiHostState* const st =
+        (host != nullptr) ? static_cast<Dpf24AbiHostState*>(host->host_data) : nullptr;
+    if (st != nullptr && !st->initialized) ++st->hostCallbacksBeforeInit;
+}
+void CLAP_ABI dpf24HostRequestCallback(const clap_host_t* host)
+{
+    Dpf24AbiHostState* const st =
+        (host != nullptr) ? static_cast<Dpf24AbiHostState*>(host->host_data) : nullptr;
+    if (st != nullptr && !st->initialized) ++st->hostCallbacksBeforeInit;
+}
 
 struct Dpf24AudioStore
 {
@@ -3999,9 +4054,10 @@ void testDpf24eBinaryProbe()
         return;
     }
 
+    Dpf24AbiHostState abiState;
     clap_host_t host{};
     host.clap_version = CLAP_VERSION;
-    host.host_data = nullptr;
+    host.host_data = &abiState;
     host.name = "PitchLab Test Host";
     host.vendor = "PitchLab";
     host.url = "https://goeddel.net/plugins/pitchlab";
@@ -4012,6 +4068,9 @@ void testDpf24eBinaryProbe()
     host.request_callback = dpf24HostRequestCallback;
 
     guard.plugin = factory->create_plugin(factory, &host, desc->id);
+    check(abiState.hostCallbacksBeforeInit == 0u,
+          "DPF24e3: no host callbacks before clap_plugin::init()");
+    abiState.initialized = true;
     if (guard.plugin == nullptr || guard.plugin->init == nullptr ||
         !guard.plugin->init(guard.plugin))
     {
@@ -4084,8 +4143,15 @@ void testDpf24eBinaryProbe()
     }
     if (mainInBus < 0 && nIn > 0u) mainInBus = 0;
     if (guard.plugin->activate == nullptr || guard.plugin->process == nullptr || nIn == 0u ||
-        nOut == 0u || mainInBus < 0 || !guard.plugin->activate(guard.plugin, 48000.0, 32u, 512u))
+        nOut == 0u || mainInBus < 0)
     {
+        check(false, "DPF24e: plugin activation/audio ports failed");
+        return;
+    }
+    abiState.inActivate = true;
+    const bool actOk = guard.plugin->activate(guard.plugin, 48000.0, 32u, 512u);
+    abiState.inActivate = false;
+    if (!actOk) {
         check(false, "DPF24e: plugin activation/audio ports failed");
         return;
     }
@@ -4252,9 +4318,29 @@ void testDpf24eBinaryProbe()
     const double rms = (sampleCount > 0.0) ? std::sqrt(sumSq / sampleCount) : 0.0;
     check(finite && rms > 1.0e-4,
           "DPF24e2: native NOTE_ON + TUNING through clap_entry yields non-silent finite audio");
-    std::printf("  INFO: DPF24e clap=%s outRms=%.6f inBuses=%u outBuses=%u outCh0=%u\n",
+
+    /* Exercise stop -> deactivate -> reactivate cycle to verify latency->changed() gating. */
+    if (guard.started && guard.plugin->stop_processing != nullptr) {
+        guard.plugin->stop_processing(guard.plugin);
+        guard.started = false;
+    }
+    if (guard.activated && guard.plugin->deactivate != nullptr) {
+        guard.plugin->deactivate(guard.plugin);
+        guard.activated = false;
+    }
+    abiState.inActivate = true;
+    const bool reactOk = guard.plugin->activate(guard.plugin, 48000.0, 32u, 512u);
+    abiState.inActivate = false;
+    if (reactOk) guard.activated = true;
+    check(reactOk && abiState.latencyChangedOutsideActivate == 0u,
+          "DPF24e4: clap_host_latency::changed() never called outside activate()");
+
+    std::printf("  INFO: DPF24e clap=%s outRms=%.6f inBuses=%u outBuses=%u outCh0=%u "
+                "preInitCb=%u latOut=%u latIn=%u\n",
                 path.c_str(), rms, static_cast<unsigned>(inStore.buffers.size()),
-                static_cast<unsigned>(outStore.buffers.size()), outCh.empty() ? 0u : outCh[0]);
+                static_cast<unsigned>(outStore.buffers.size()), outCh.empty() ? 0u : outCh[0],
+                abiState.hostCallbacksBeforeInit, abiState.latencyChangedOutsideActivate,
+                abiState.latencyChangedInsideActivate);
 #endif
 }
 
