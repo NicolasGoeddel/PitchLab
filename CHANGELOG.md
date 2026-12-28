@@ -8,6 +8,23 @@ and PitchLab uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-29
+
+Full MPE and native CLAP Note Expression input (`WP-87b`) paired with critical stability fixes and automated, publicly verifiable cross-platform plugin validation across Linux, Windows, and macOS.
+
+### Added
+- **MPE & Native CLAP Note Expression Input:** Play PitchLab with expressive MPE controllers or native CLAP note expressions (per-note pitch tuning, pressure, and choke in `MIDI Poly` and `MIDI Mono`, including Bitwig Studio round-trip workflows) controlled via the new `MPE In` (`Auto` / `MPE ±48 st` / `Off`) parameter (105 → 106 parameters, fully backwards-compatible), plus a live max-voices overflow indicator (`+N!`) in the UI.
+- **Publicly Verifiable Cross-Platform Plugin Validation & CI Sanitizers:** Every push and release now runs automated, strict validation across **Linux** (x86_64 & ARM64), **Windows** (x86_64), and **macOS** (Universal & x86_64):
+  - **VST3:** `Tracktion/pluginval` (strictness ≥ 5 in CI/Release gates, level 10 + headless GUI locally) including Steinberg's built-in VST3 validator.
+  - **CLAP:** `free-audio/clap-validator` in CI/Release gates plus local multi-process fuzzing (`make validate` / `make validate-strict`).
+  - **Audio Unit (macOS):** Apple `auval -strict` (`aumf PitL Plab`) and `pluginval`.
+  - **Memory & Real-Time Safety:** Automated CI **ASan/UBSan** and **TSan** race-stress runs over the C11 core, opt-in **Clang RTSan** (`make test-rtsan`), live **C11 Coverage** badge (92.2 %), plus subnormal-immunity (`O6`) and stereo mono-sum (`X8`) regression tests.
+
+### Fixed
+- **Audio-Thread Infinite Loop in Unison Reconciler:** Fixed a voice-pool loop condition uncovered by multi-process CLAP fuzzing where requesting unison clones with no available victim slot could spin indefinitely on the audio thread.
+- **CLAP Host-Lifecycle & Buffered State Loading:** Deferred host note-port dialect queries until after `clap_plugin::init()`, gated `clap_host_latency::changed()` strictly inside `clap_plugin::activate()`, and coalesced short reads on `CLAP_EXT_STATE` streams so hosts using chunked/buffered state reads restore presets reliably.
+- **Dense Expressive MIDI/CLAP Streams & Chord Transitions:** Prevented expression-only buffer overflows from triggering `all_notes_off` panics (preserving notes while keeping the latest expression values in timestamp order), fixed same-sample `Note Off`/`Note On` chord transitions so voices are never stolen on re-attached notes, and warmed shared formant analysis when `Formant = Preserve/Remove` is active so cold-start notes preserve formants from the first block.
+
 ## [1.1.0] - 2026-12-26
 
 Multi-voice MIDI, MPE, and native 16-voice CLAP Note Expression output (`WP-87a`), paired with a comprehensive DSP audio-quality, high-sample-rate, and large-buffer overhaul across all five pitch engines.
