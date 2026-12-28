@@ -225,7 +225,7 @@ jobs:
       - name: Check formatting on changed lines (src/, hosts/dpf/, tests/)
         run: |
           git fetch origin "${{ github.base_ref }}" --depth=1
-          DIFF="$(git clang-format --diff "origin/${{ github.base_ref }}" -- src/ hosts/dpf/ tests/)"
+          DIFF="$(git clang-format --diff "origin/${{ github.base_ref }}" -- src/ hosts/dpf/ tests/ || true)"
           if [ -n "$DIFF" ] && [ "$DIFF" != "no modified files to format" ] && [ "$DIFF" != "clang-format did not modify any files" ]; then
             echo "Formatting differences found on modified lines:"
             echo "$DIFF"
