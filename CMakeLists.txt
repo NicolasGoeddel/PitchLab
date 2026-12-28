@@ -67,6 +67,26 @@ set(PL_DPF_UI "lab" CACHE STRING
 # bleibt bit-identisch zum Bestand; A/B-Vergleich = zwei Builds.
 option(PL_ENABLE_FORMANT_NN "Neuronales Formant-Mapping (WP-75) im LPC-Pfad aktivieren" OFF)
 option(PL_ENABLE_COVERAGE "Enable gcov/gcovr code coverage instrumentation for core targets" OFF)
+option(PL_ENABLE_RTSAN "Enable Clang RealtimeSanitizer (RTSan) on audio paths" OFF)
+
+if(PL_ENABLE_RTSAN)
+    set(_pl_rtsan_ok FALSE)
+    if(CMAKE_C_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+       AND CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL "20.0")
+        set(_pl_rtsan_ok TRUE)
+    elseif(CMAKE_C_COMPILER_ID STREQUAL "AppleClang" AND CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang"
+           AND CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL "17.0")
+        set(_pl_rtsan_ok TRUE)
+    endif()
+    if(NOT _pl_rtsan_ok)
+        message(FATAL_ERROR "PL_ENABLE_RTSAN=ON requires Clang >= 20 or AppleClang >= 17.")
+    endif()
+    add_compile_definitions(PL_ENABLE_RTSAN=1)
+    add_compile_options(-fsanitize=realtime -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=realtime)
+    set(PL_RT_CHECK OFF CACHE BOOL "Disabled automatically when PL_ENABLE_RTSAN=ON" FORCE)
+    message(STATUS "Clang RealtimeSanitizer (RTSan) enabled; forcing PL_RT_CHECK=OFF.")
+endif()
 
 # DPF + Dear ImGui als git-Submodule unter third_party. Abweichende Pfade
 # sind ueber -DDPF_PATH=... / -DIMGUI_PATH=... moeglich.

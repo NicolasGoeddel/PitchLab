@@ -8,6 +8,7 @@
 #   make debug          Debug-Build nach build-dpf-debug
 #   make test           Core- + DPF-Tests bauen, ctest -L core ausfuehren
 #   make test-dpf       DPF-Tests (dpf_adapter/dpf_presets/dpf_viz) unter ASan/UBSan
+#   make test-rtsan     Core-Tests unter Clang RealtimeSanitizer (RTSan)
 #   make validate       CLAP + VST3 (Level 5 headless) validieren
 #   make validate-strict CLAP fuzz + VST3 (Level 10 + Level 5 GUI) validieren
 #   make install        CLAP/VST3/LV2/Standalone nach $(DESTDIR)$(INSTALL_*)
@@ -40,6 +41,7 @@ UI             ?= lab
 DPF_BUILD_DIR  ?= build-dpf
 DPF_TEST_DIR   ?= build-dpf-test
 CORE_TEST_DIR  ?= build-core
+RTSAN_TEST_DIR ?= build-rtsan
 DPF_PATH       ?= $(CURDIR)/third_party/DPF
 IMGUI_PATH     ?= $(CURDIR)/third_party/imgui
 # DPF-Tests laufen unter ASan/UBSan (Plan I.2 / Paket I Gate).
@@ -62,7 +64,7 @@ DESTDIR      ?=
 # Standard-/Build-Ziele
 # --------------------------------------------------------------------------
 .PHONY: all build debug test install uninstall clean distclean help \
-        dpf install-dpf test-dpf validate validate-strict _check_dpf_submodules \
+        dpf install-dpf test-dpf test-rtsan validate validate-strict _check_dpf_submodules \
         _check_artefacts _check_build_dir
 
 all: build
@@ -193,6 +195,26 @@ test-dpf: _check_dpf_submodules
 	$(CTEST) --test-dir "$(DPF_TEST_DIR)" \
 		-R "^(dpf_adapter|dpf_presets|dpf_viz)$$" --parallel $(TEST_JOBS) --output-on-failure
 
+# --------------------------------------------------------------------------
+# Opt-in Clang RealtimeSanitizer (RTSan) ueber die Core-Test-Suite.
+# Benoetigt Clang >= 20 (oder AppleClang >= 17).
+# --------------------------------------------------------------------------
+test-rtsan: DIR := $(RTSAN_TEST_DIR)
+test-rtsan: _check_dpf_submodules _check_build_dir
+	@if ! command -v clang >/dev/null 2>&1 || ! command -v clang++ >/dev/null 2>&1; then \
+		echo "FEHLER: clang/clang++ fehlen; 'make test-rtsan' benoetigt Clang >= 20."; \
+		exit 1; \
+	fi
+	@echo ">> Clang RTSan Test-Build + ctest -L core (DIR=$(RTSAN_TEST_DIR), NN=$(NN), UI=$(UI))"
+	CC=clang CXX=clang++ $(CMAKE) -S "$(CURDIR)" -B "$(RTSAN_TEST_DIR)" \
+		-DCMAKE_BUILD_TYPE=RelWithDebInfo \
+		-DPL_WITH_DPF=ON -DPL_DPF_FORMATS=jack \
+		-DPL_ENABLE_FORMANT_NN=$(NN) -DPL_DPF_UI=$(UI) \
+		-DPL_BUILD_TESTS=ON -DPL_ENABLE_RTSAN=ON -DPL_RT_CHECK=OFF \
+		-DDPF_PATH="$(DPF_PATH)" -DIMGUI_PATH="$(IMGUI_PATH)"
+	$(CMAKE) --build "$(RTSAN_TEST_DIR)" --parallel
+	$(CTEST) --test-dir "$(RTSAN_TEST_DIR)" -L core --parallel $(TEST_JOBS) --output-on-failure
+
 # Lokale Plugin-Validierung (CLAP via clap-validator, VST3 via pluginval).
 validate: build
 	./scripts/validate_plugins.sh --build-dir "$(DPF_BUILD_DIR)"
@@ -208,8 +230,8 @@ install-dpf: install
 # Aufraeumen. ACHTUNG: build-dg/ (VocalSet-/ML-Daten) wird NIE angefasst.
 # --------------------------------------------------------------------------
 clean:
-	@echo ">> Entferne Build-Verzeichnisse: $(DPF_BUILD_DIR) build-dpf-debug $(DPF_TEST_DIR) $(CORE_TEST_DIR)"
-	@rm -rf "$(DPF_BUILD_DIR)" "build-dpf-debug" "$(DPF_TEST_DIR)" "$(CORE_TEST_DIR)"
+	@echo ">> Entferne Build-Verzeichnisse: $(DPF_BUILD_DIR) build-dpf-debug $(DPF_TEST_DIR) $(CORE_TEST_DIR) $(RTSAN_TEST_DIR)"
+	@rm -rf "$(DPF_BUILD_DIR)" "build-dpf-debug" "$(DPF_TEST_DIR)" "$(CORE_TEST_DIR)" "$(RTSAN_TEST_DIR)"
 
 distclean: clean
 	@echo ">> distclean: Build-Verzeichnisse entfernt (keine weiteren Artefakte)."
@@ -225,6 +247,7 @@ help:
 	@echo "  make debug          Debug-Build -> build-dpf-debug/"
 	@echo "  make test           Core- + DPF-Tests bauen, ctest -L core"
 	@echo "  make test-dpf       dpf_adapter, dpf_presets, dpf_viz unter ASan/UBSan"
+	@echo "  make test-rtsan     Core-Tests unter Clang RealtimeSanitizer (RTSan)"
 	@echo "  make validate       CLAP + VST3 (Level 5 headless) validieren"
 	@echo "  make validate-strict CLAP fuzz + VST3 (Level 10 + Level 5 GUI) validieren"
 	@echo "  make install        CLAP/VST3/LV2/Standalone nach \$$(DESTDIR)\$$(INSTALL_*)"

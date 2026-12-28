@@ -880,7 +880,7 @@ void pl_instance_resync(PL_Instance* s, const PL_ParamBlock* values)
                                           memory_order_relaxed));
 }
 
-void pl_instance_begin_block(PL_Instance* s, const PL_ParamBlock* values)
+PL_RT_NONBLOCKING void pl_instance_begin_block(PL_Instance* s, const PL_ParamBlock* values)
 {
     if (s == NULL || values == NULL)
         return;

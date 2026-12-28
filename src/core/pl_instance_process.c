@@ -3212,12 +3212,11 @@ static void sync_block_from_resync(PL_Instance* s)
  * Pfad (bit-identisch). Groessere Bloeke eines direkten C-Aufrufers werden
  * in sichere Teilstuecke zerlegt, damit kein Scratch-Puffer ueberlesen oder
  * ueberschrieben wird. Keine Allokation, nur feste Stack-Arrays. */
-int pl_instance_process(PL_Instance* s,
-                        const float* const* in, float* const* out,
-                        int nIn, int nOut, int nSamples,
-                        const PL_MidiInEvent* inEvents, int nInEvents,
-                        PL_MidiOutEvent* outEvents, int maxOutEvents,
-                        int* nOutEvents)
+PL_RT_NONBLOCKING int pl_instance_process(PL_Instance* s, const float* const* in, float* const* out,
+                                          int nIn, int nOut, int nSamples,
+                                          const PL_MidiInEvent* inEvents, int nInEvents,
+                                          PL_MidiOutEvent* outEvents, int maxOutEvents,
+                                          int* nOutEvents)
 {
     int chunkCap;
     int pos;

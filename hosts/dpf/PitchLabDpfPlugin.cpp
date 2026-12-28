@@ -798,10 +798,11 @@ void PitchLabDpfPlugin::sinkWriteMidi(void* ctx, const MidiEvent& ev)
     static_cast<PitchLabDpfPlugin*>(ctx)->writeMidiEvent(ev);
 }
 
-void PitchLabDpfPlugin::processCore(const float* const* inputs, float* const* outputs,
-                                    uint32_t frames, const MidiEvent* midiEvents,
-                                    uint32_t midiEventCount, MidiOutSink sink, void* sinkCtx,
-                                    bool offlineBounce)
+PL_RT_NONBLOCKING void PitchLabDpfPlugin::processCore(const float* const* inputs,
+                                                      float* const* outputs, uint32_t frames,
+                                                      const MidiEvent* midiEvents,
+                                                      uint32_t midiEventCount, MidiOutSink sink,
+                                                      void* sinkCtx, bool offlineBounce)
 {
     if (instance == nullptr || frames == 0)
         return;

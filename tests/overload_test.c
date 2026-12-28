@@ -25,6 +25,14 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <float.h>
+
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 1)
+#include <xmmintrin.h>
+#define OT_HAS_SSE 1
+#else
+#define OT_HAS_SSE 0
+#endif
 
 #include "pl_instance.h"
 #include "pl_params.h"
@@ -611,6 +619,191 @@ static void test_chunk_and_state_nan(void)
 }
 
 /* ------------------------------------------------------------------------- */
+/*        O6: Subnormal-/Denormal-Injektion ueber alle 5 Pitch-Motoren       */
+/* ------------------------------------------------------------------------- */
+
+static void test_subnormals(void)
+{
+    static const char* const kMotorNames[5] = {"PhaseVocoder", "PSOLA", "PitchSyncFFT", "WSOLA",
+                                               "MultiResFFT"};
+    const int block = 128;
+    const int warmupBlocks = 4;
+    const int subBlocks = 12;
+    const int zeroBlocks = 16;
+    const int recoverBlocks = 8;
+    int motor;
+    int allOk = 1;
+#if OT_HAS_SSE
+    unsigned int savedCsr = _mm_getcsr();
+    /* Clear FTZ (0x8000) and DAZ (0x0040) so software denormal clamps are
+     * genuinely exercised even when the host/OS enabled them. */
+    _mm_setcsr(savedCsr & ~(0x8000u | 0x0040u));
+#endif
+
+    for (motor = 0; motor < 5; ++motor) {
+        PL_ParamBlock pb;
+        PL_Instance* inst;
+        float in[128];
+        float outL[128];
+        float outR[128];
+        const float* inp[2];
+        float* outp[2];
+        PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+        int nOut = 0;
+        int b, i;
+        int nonFinite = 0;
+        int subnormalOut = 0;
+        double recEnergy = 0.0;
+        int recCount = 0;
+        double recRms;
+        long samplePos = 0;
+        int viol = 0;
+        int mech = pl_rt_guard_mechanism_available();
+        int ok;
+        char buf[192];
+
+        default_params(&pb);
+        pb.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_FREE;
+        pb.value[PL_PARAM_PITCH_SEMITONES] = 5.0f;
+        pb.value[PL_PARAM_DRY_WET] = 50.0f;
+        pb.value[PL_PARAM_ENGINE_MOTOR] = (float)motor;
+        pb.value[PL_PARAM_MAX_VOICES] = 4.0f;
+
+        inst = pl_instance_create();
+        if (inst == NULL || pl_instance_prepare(inst, OT_SR, block, 1, 2, &pb) != 0) {
+            if (inst != NULL) pl_instance_destroy(&inst);
+            snprintf(buf, sizeof(buf), "motor=%d (%s) prepare fehlgeschlagen", motor,
+                     kMotorNames[motor]);
+            report("O6.subnormals", 0, buf);
+            allOk = 0;
+            continue;
+        }
+        pl_instance_service(inst);
+        pl_instance_service(inst);
+
+        inp[0] = in;
+        inp[1] = NULL;
+        outp[0] = outL;
+        outp[1] = outR;
+
+        pl_rt_guard_reset();
+        /* 1. Warmup: normal 220 Hz sine */
+        for (b = 0; b < warmupBlocks; ++b) {
+            for (i = 0; i < block; ++i, ++samplePos)
+                in[i] = 0.3f * (float)sin(2.0 * 3.14159265358979 * 220.0 * (double)samplePos /
+                                          (double)OT_SR);
+            memset(outL, 0, sizeof(outL));
+            memset(outR, 0, sizeof(outR));
+            pl_rt_guard_enter("O6.subnormals");
+            pl_instance_begin_block(inst, &pb);
+            pl_instance_process(inst, inp, outp, 1, 2, block, NULL, 0, oev,
+                                PL_INSTANCE_MAX_OUT_EVENTS, &nOut);
+            pl_rt_guard_exit();
+            for (i = 0; i < block; ++i) {
+                if (!isfinite(outL[i]) || !isfinite(outR[i])) nonFinite++;
+                if (fpclassify(outL[i]) == FP_SUBNORMAL || fpclassify(outR[i]) == FP_SUBNORMAL)
+                    subnormalOut++;
+            }
+        }
+
+        /* 2. Subnormal injection: alternating +-1e-40 and +-FLT_TRUE_MIN */
+        for (b = 0; b < subBlocks; ++b) {
+            volatile float sub = 1.0e-40f;
+            volatile float tmin = FLT_TRUE_MIN;
+            for (i = 0; i < block; ++i) {
+                switch (i & 3) {
+                case 0:
+                    in[i] = sub;
+                    break;
+                case 1:
+                    in[i] = -sub;
+                    break;
+                case 2:
+                    in[i] = tmin;
+                    break;
+                default:
+                    in[i] = -tmin;
+                    break;
+                }
+            }
+            memset(outL, 0, sizeof(outL));
+            memset(outR, 0, sizeof(outR));
+            pl_rt_guard_enter("O6.subnormals");
+            pl_instance_begin_block(inst, &pb);
+            pl_instance_process(inst, inp, outp, 1, 2, block, NULL, 0, oev,
+                                PL_INSTANCE_MAX_OUT_EVENTS, &nOut);
+            pl_rt_guard_exit();
+            for (i = 0; i < block; ++i) {
+                if (!isfinite(outL[i]) || !isfinite(outR[i])) nonFinite++;
+                if (fpclassify(outL[i]) == FP_SUBNORMAL || fpclassify(outR[i]) == FP_SUBNORMAL)
+                    subnormalOut++;
+            }
+        }
+
+        /* 3. Exact silence to exercise decay tails into subnormal range */
+        memset(in, 0, sizeof(in));
+        for (b = 0; b < zeroBlocks; ++b) {
+            memset(outL, 0, sizeof(outL));
+            memset(outR, 0, sizeof(outR));
+            pl_rt_guard_enter("O6.subnormals");
+            pl_instance_begin_block(inst, &pb);
+            pl_instance_process(inst, inp, outp, 1, 2, block, NULL, 0, oev,
+                                PL_INSTANCE_MAX_OUT_EVENTS, &nOut);
+            pl_rt_guard_exit();
+            for (i = 0; i < block; ++i) {
+                if (!isfinite(outL[i]) || !isfinite(outR[i])) nonFinite++;
+                if (fpclassify(outL[i]) == FP_SUBNORMAL || fpclassify(outR[i]) == FP_SUBNORMAL)
+                    subnormalOut++;
+            }
+        }
+
+        /* 4. Recovery: feed normal 220 Hz sine past the engine's reported
+         * latency so we measure the post-subnormal signal, not warmup. */
+        {
+            const int lat = pl_instance_latency(inst);
+            const int totalRecover = (lat > 0 ? (lat + block - 1) / block : 0) + recoverBlocks;
+            for (b = 0; b < totalRecover; ++b) {
+                for (i = 0; i < block; ++i, ++samplePos)
+                    in[i] = 0.3f * (float)sin(2.0 * 3.14159265358979 * 220.0 * (double)samplePos /
+                                              (double)OT_SR);
+                memset(outL, 0, sizeof(outL));
+                memset(outR, 0, sizeof(outR));
+                pl_rt_guard_enter("O6.subnormals");
+                pl_instance_begin_block(inst, &pb);
+                pl_instance_process(inst, inp, outp, 1, 2, block, NULL, 0, oev,
+                                    PL_INSTANCE_MAX_OUT_EVENTS, &nOut);
+                pl_rt_guard_exit();
+                for (i = 0; i < block; ++i) {
+                    if (!isfinite(outL[i]) || !isfinite(outR[i])) nonFinite++;
+                    if (fpclassify(outL[i]) == FP_SUBNORMAL || fpclassify(outR[i]) == FP_SUBNORMAL)
+                        subnormalOut++;
+                    if (b >= totalRecover - recoverBlocks) {
+                        recEnergy +=
+                            (double)outL[i] * (double)outL[i] + (double)outR[i] * (double)outR[i];
+                        recCount += 2;
+                    }
+                }
+            }
+        }
+
+        viol = pl_rt_guard_violation_count();
+        recRms = sqrt(recEnergy / (double)(recCount > 0 ? recCount : 1));
+        ok = (nonFinite == 0 && subnormalOut == 0 && recRms > 1e-3 && (!mech || viol == 0));
+        if (!ok) allOk = 0;
+        snprintf(buf, sizeof(buf), "motor=%d (%s): nonFinite=%d subnormal=%d recRMS=%.4f rtViol=%d",
+                 motor, kMotorNames[motor], nonFinite, subnormalOut, recRms, viol);
+        report("O6.subnormals", ok, buf);
+
+        pl_instance_destroy(&inst);
+    }
+
+#if OT_HAS_SSE
+    _mm_setcsr(savedCsr);
+#endif
+    report("O6.all", allOk, "alle 5 Motoren subnormal-frei und erholt");
+}
+
+/* ------------------------------------------------------------------------- */
 
 int main(void)
 {
@@ -621,6 +814,7 @@ int main(void)
     test_extremes();
     test_block_matrix();
     test_chunk_and_state_nan();
+    test_subnormals();
 
     printf("\n");
     if (g_failures == 0) {

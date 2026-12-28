@@ -1134,16 +1134,76 @@ static void test_s6(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* X8: Stereo Spread L+R Mono-Sum Compatibility                       */
+/* ------------------------------------------------------------------ */
+static void test_x8_mono_sum(void)
+{
+    static const float kMixes[2] = {0.5f, 1.0f};
+    static const char* const kLabels[2] = {"X8 Mono-Sum (50% wet)", "X8 Mono-Sum (100% wet)"};
+    const long N = 48000L;
+    const long start = LAT + 4096L;
+    float* in = (float*)calloc((size_t)N, sizeof(float));
+    float* L = (float*)calloc((size_t)N, sizeof(float));
+    float* R = (float*)calloc((size_t)N, sizeof(float));
+    float* M = (float*)calloc((size_t)N, sizeof(float));
+    int k;
+    long i;
+
+    for (i = 0; i < N; i++)
+        in[i] = genmulti(i);
+
+    for (k = 0; k < 2; k++) {
+        PL_PolyEngine* e = make_engine(2, 8, PL_MIX_SUM_1_OVER_N);
+        double rmsL, rmsR, rmsMono, avgRms, peakMono = 0.0;
+        int finite = 1;
+        char d[220];
+
+        pl_poly_engine_set_spread(e, 1.0f);
+        pl_poly_engine_set_dry_wet(e, kMixes[k]);
+        pl_poly_engine_note_on(e, 60, 100);
+        pl_poly_engine_note_on(e, 64, 100);
+        pl_poly_engine_note_on(e, 67, 100);
+
+        render_mono_to_stereo(e, in, N, L, R);
+
+        for (i = start; i < N; i++) {
+            float m = 0.5f * (L[i] + R[i]);
+            M[i] = m;
+            if (!isfinite(L[i]) || !isfinite(R[i]) || !isfinite(m)) finite = 0;
+            if (fabs((double)m) > peakMono) peakMono = fabs((double)m);
+        }
+
+        rmsL = rms_of(L, start, N);
+        rmsR = rms_of(R, start, N);
+        rmsMono = rms_of(M, start, N);
+        avgRms = 0.5 * (rmsL + rmsR);
+
+        snprintf(d, sizeof(d), "rmsL=%.4f rmsR=%.4f rmsMono=%.4f (min=%.4f) peakMono=%.4f finit=%d",
+                 rmsL, rmsR, rmsMono, 0.5 * avgRms, peakMono, finite);
+        check(finite && rmsL > 1e-3 && rmsR > 1e-3 && rmsMono >= 0.5 * avgRms && peakMono <= 1.05,
+              kLabels[k], d);
+
+        pl_poly_engine_destroy(&e);
+    }
+
+    free(in);
+    free(L);
+    free(R);
+    free(M);
+}
+
+/* ------------------------------------------------------------------ */
 
 int main(void)
 {
-    printf("PitchLab Mixer-Tests (X1-X3, X5-X7, G1-G4, S1-S6), SR=%d\n", SR);
+    printf("PitchLab Mixer-Tests (X1-X3, X5-X8, G1-G4, S1-S6), SR=%d\n", SR);
     test_x1();
     test_x2();
     test_x3();
     test_x5();
     test_x6();
     test_x7();
+    test_x8_mono_sum();
     test_g1();
     test_g2();
     test_g3();

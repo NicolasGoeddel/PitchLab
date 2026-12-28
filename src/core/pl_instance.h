@@ -104,6 +104,15 @@
 extern "C" {
 #endif
 
+#if defined(PL_ENABLE_RTSAN) && defined(__clang__) && defined(__has_attribute)
+#if __has_attribute(nonblocking)
+#define PL_RT_NONBLOCKING __attribute__((nonblocking))
+#endif
+#endif
+#ifndef PL_RT_NONBLOCKING
+#define PL_RT_NONBLOCKING
+#endif
+
 #define PL_INSTANCE_MAX_CHANNELS   (2)
 #define PL_INSTANCE_MAX_IN_EVENTS (512)
 #define PL_INSTANCE_MAX_OUT_EVENTS (256)
@@ -281,16 +290,15 @@ void pl_instance_resync(PL_Instance* inst, const PL_ParamBlock* values);
  * Blockzustand. Dies ist der einzige Schreiber des Blockzustands; process()
  * liest alle blocklokalen Parameter ausschliesslich hier. Die Atomik-Bruecke
  * param[] wird hier bewusst NICHT gespiegelt (nur noch Setter-Ziel). */
-void pl_instance_begin_block(PL_Instance* inst, const PL_ParamBlock* values);
+PL_RT_NONBLOCKING void pl_instance_begin_block(PL_Instance* inst, const PL_ParamBlock* values);
 
 /* Audio-Pfad. Rueckgabe 0. outEvents wird bis maxOutEvents gefuellt;
  * *nOutEvents erhaelt die Anzahl. */
-int  pl_instance_process(PL_Instance* inst,
-                         const float* const* in, float* const* out,
-                         int nIn, int nOut, int nSamples,
-                         const PL_MidiInEvent* inEvents, int nInEvents,
-                         PL_MidiOutEvent* outEvents, int maxOutEvents,
-                         int* nOutEvents);
+PL_RT_NONBLOCKING int pl_instance_process(PL_Instance* inst, const float* const* in,
+                                          float* const* out, int nIn, int nOut, int nSamples,
+                                          const PL_MidiInEvent* inEvents, int nInEvents,
+                                          PL_MidiOutEvent* outEvents, int maxOutEvents,
+                                          int* nOutEvents);
 
 /* Reconfigure-/Panik-Wuensche (jeder Thread, allokationsfrei).
  *

@@ -46,7 +46,8 @@
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
 #  define PL_IS_SANITIZER_BUILD 1
 #elif defined(__has_feature)
-#  if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) ||                         \
+    __has_feature(realtime_sanitizer)
 #    define PL_IS_SANITIZER_BUILD 1
 #  endif
 #endif

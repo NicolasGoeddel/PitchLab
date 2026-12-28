@@ -193,9 +193,10 @@ private:
     /* Shared audio path used by run() and the deterministic test hook.
      * The sink abstraction keeps writeMidiEvent() out of the shared code
      * so tests can capture events without a host callback. */
-    void processCore(const float* const* inputs, float* const* outputs, uint32_t frames,
-                     const MidiEvent* midiEvents, uint32_t midiEventCount, MidiOutSink sink,
-                     void* sinkCtx, bool offlineBounce = false);
+    PL_RT_NONBLOCKING void processCore(const float* const* inputs, float* const* outputs,
+                                       uint32_t frames, const MidiEvent* midiEvents,
+                                       uint32_t midiEventCount, MidiOutSink sink, void* sinkCtx,
+                                       bool offlineBounce = false);
 
     PL_Instance* instance = nullptr;
 
