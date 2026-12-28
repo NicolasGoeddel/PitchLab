@@ -1,10 +1,29 @@
 # PitchLab — Status & Meilenstein-Historie
 
-**Datum:** 2026-12-27
+**Datum:** 2026-12-28
 **Aktuelle Version:** **1.1.0** (Single Source of Truth: [`VERSION`](VERSION))
 **Toolchain:** CMake >= 3.22, GCC/G++ 16.2.1 (C11/C++17), DPF + Dear ImGui (Submodule)
 **Build-Typ:** Release
 **Referenz-Dokumente:** [`docs/PARAMETERS.md`](docs/PARAMETERS.md), [`docs/SIGNAL_PATHS.md`](docs/SIGNAL_PATHS.md), [`ROADMAP.md`](ROADMAP.md), [`AGENTS.md`](AGENTS.md)
+
+---
+
+## WP-87b — MPE- & Native CLAP Note Expression Input + Bitwig-Round-Trip (2026-12-28) ✅️
+
+Umgesetzt auf `feat/wp87b-mpe-clap-in` (`e0bca28`, `344cf44`; per Fast-Forward nach `main` gemergt, Branch geschlossen). **1 neuer Host-Parameter am Tabellenende** (`105 → 106`: `mpeInMode`), `tests/baseline/params_golden.txt` um genau Zeile 106 ergänzt (Zeilen 1–105 unverändert); **0 Änderungen** an `third_party/` und `tests/baseline/instance_render.txt`, klassische MIDI-Pfade bit-identisch.
+
+**Umfang:**
+- **MPE- & CLAP-Eingangs-Kern (`e0bca28`, `src/core/pl_instance_process.c`, `src/dsp/pl_voice_pool*`, `src/dsp/pl_poly_engine*`, `src/dsp/pl_poly_swap*`):** Neuer Parameter `PL_PARAM_MPE_IN_MODE` (`Auto` / `MPE ±48 st` / `Off`), RPN-/MCM-Handshake für Lower/Upper Zone, Per-Voice-Identität `(channel, noteId)` und verzögerungsfreies Per-Voice-Tuning/Pressure für `MIDI Poly` und `MIDI Mono` (Volume/Pan/Vibrato/Expression bewusst ignoriert für sauberen Vocal-Round-Trip ohne Doppel-Dynamik). Max-Voices-Overflow-Telemetrie (`midiInHeldVoices`, `voiceLimitOverflow` mit `1,5 s` Hold) inkl. amber Signal-Chain-Badge (`+N!`) und Warnhinweis in der Lab-UI (`hosts/dpf/ui_lab/`, `hosts/dpf/viz/DpfVizXray.cpp`).
+- **Native CLAP-Eingangsbrücke (`hosts/dpf/DpfClapNoteExprBridge.cpp`, `hosts/dpf/DpfClapNoteExprTranslator.hpp`, `hosts/dpf/PitchLabDpfPlugin.*`):** Meldet `CLAP_NOTE_DIALECT_CLAP` nun auch am Eingangs-Note-Port als bevorzugten Dialekt und übersetzt `CLAP_EVENT_NOTE_ON`/`OFF`/`CHOKE` sowie `CLAP_NOTE_EXPRESSION_TUNING`/`PRESSURE`/`BRIGHTNESS` allokationsfrei pro `note_id` vor DPF.
+- **Bitwig-Round-Trip-Polish (`344cf44`):**
+  - Wildcard-`note_id == -1` (`noteId == 0`) bei `NOTE_OFF`/`NOTE_CHOKE` löst gezielt die älteste passende Stimme auf `(channel, note)` statt Zombie-Einträge in `polyTracked[]` anzusammeln; Kaltstart-`harmonyReady`-Gate verhindert Dummy-`key = 69`-Noten im `MIDI Chord`-MPE-Out.
+  - **Dichter CLAP-Event-Strom:** `PL_INSTANCE_MAX_IN_EVENTS` auf `512` und Bridge-/Staging-Puffer auf `1024` angehoben; bei Überlauf werden Non-Expression-Events zuerst + neueste Expressions selektiert und stabil nach `sampleOffset` sortiert; reine Expression-Drops lösen **keine** `all_notes_off`-Panik mehr aus (nur verworfene Noten-/Steuer-Events).
+  - **Akkordwechsel-Stabilität:** Same-Sample-`NOTE_OFF`/`NOTE_CHOKE` anderer Identität werden mit Barrieren- und Zero-Length-Schutz vor `NOTE_ON` verarbeitet; `pl_vp_reattach_releasing()` frischt `vo->startOrder` auf (kein Stimmenklau auf frisch reattached Voices).
+  - **Kaltstart-Formanterhaltung:** Gemeinsame LPC-Analyse läuft bei aktivem `Formant = Preserve/Remove` im Leerlauf warm (`0 %` Zusatzlast bei `Off`), und `pl_vp_init_formant_path()` startet auch frische Voice-Slots direkt im LPC-Pfad, sobald das Fenster voll ist — der 200-ms-Live-Switch-Schutz (`Off → Preserve`, `psola_formant_switch_test`) bleibt unverändert.
+- **Tests (`tests/mpe_in_test.c`, `tests/dpf_adapter_test.cpp`):** Neue Core-Testsuite `mpe_in` (`MI1–MI15`, `0` RT-Verstöße, insgesamt **116/116** Core-Tests) sowie `DPF24a–f` (Translator, End-to-End-CLAP-In, Overflow-Telemetrie, dichter >512-Event-Block, Binary-Probe auf `build-dpf/bin/PitchLab.clap`). Nachmessung auf `datasets/Bitwig/amazing_grace` (`blk=256/512/1024`): `0` Paniks, `0` Teil-Ausfälle, durchgängig `8/8` Stimmen.
+
+**Verifikation (2026-12-28):**
+- `make test` (`NN=1` **116/116 PASS** & `NN=0` **116/116 PASS**), `PL_STRICT_BIT_HASH=1` für `pl_router_test` & `pl_instance_render_test` (**PASS**, 0 Baseline-Diff), `make test-dpf` (ASan/UBSan **3/3 PASS**), Core-ASan/UBSan & TSan clean, `gen_parameters_doc.py --check` & `gen_controls_doc.py --check` **PASS**, `ui_param_coverage.py` (**106/106 PASS**), `make` (`UI=lab` & `UI=minimal`) clean; 5-Schritte-Bitwig-Round-Trip im Live-Test bestätigt.
 
 ---
 
