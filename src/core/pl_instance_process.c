@@ -941,8 +941,8 @@ if (nInEvents <= PL_INSTANCE_MAX_IN_EVENTS) {
     }
     c->evDropped = nInEvents - c->nSel;
     if (c->evDropped > 0) {
-        atomic_fetch_add_explicit(&s->dropped[PL_EVENT_MIDI_IN],
-            (unsigned long long)c->evDropped, memory_order_relaxed);
+        atomic_fetch_add_explicit(&s->dropped[PL_EVENT_MIDI_IN], (unsigned long long)c->evDropped,
+                                  memory_order_relaxed);
     }
 }
 
@@ -2532,7 +2532,6 @@ static void chunk_mode_midi_poly(PL_Instance* s, PL_ChunkCtx* c,
             }
         }
     }
-
 }
 
 static void chunk_dispatch_midi_and_modes(PL_Instance* s, PL_ChunkCtx* c,

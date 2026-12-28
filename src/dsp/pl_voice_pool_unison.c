@@ -957,8 +957,7 @@ uint16_t pl_voice_pool_reconcile_unison(PL_VoicePool* pool, float dtMs,
             any = 0;
             for (i = 0; i < nHeld; ++i) {
                 int slot, rank, owner = -1;
-                if (held[i].count >= held[i].target)
-                    continue;
+                if (held[i].count >= held[i].target) continue;
                 slot = pool_pick_victim_clone(pool, maxV, 0, 0);
                 if (slot < 0) {
                     /* Ausgleich: die Kopie der Note mit dem groessten

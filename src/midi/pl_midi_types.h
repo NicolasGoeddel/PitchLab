@@ -46,15 +46,16 @@ typedef enum {
 } PL_PitchReference;
 
 /* Event-Typen fuer die interne Weiterverarbeitung. */
-typedef enum {
-    PL_MIDIIN_NOTE_ON          = 1,
-    PL_MIDIIN_NOTE_OFF         = 2,
-    PL_MIDIIN_ALL_NOTES_OFF    = 3,
-    PL_MIDIIN_PITCH_BEND       = 4,
-    PL_MIDIIN_SUSTAIN          = 5,   /* CC64: value >= 64 = an */
-    PL_MIDIIN_MOD_WHEEL        = 6,   /* CC1: value = 0..127 */
-    PL_MIDIIN_CHANNEL_PRESSURE = 7,   /* Channel Aftertouch: value = 0..127 */
-    PL_MIDIIN_POLY_AFTERTOUCH  = 8,   /* Poly Key Pressure: note/value 0..127 */
+typedef enum
+{
+    PL_MIDIIN_NOTE_ON = 1,
+    PL_MIDIIN_NOTE_OFF = 2,
+    PL_MIDIIN_ALL_NOTES_OFF = 3,
+    PL_MIDIIN_PITCH_BEND = 4,
+    PL_MIDIIN_SUSTAIN = 5, /* CC64: value >= 64 = an */
+    PL_MIDIIN_MOD_WHEEL = 6, /* CC1: value = 0..127 */
+    PL_MIDIIN_CHANNEL_PRESSURE = 7, /* Channel Aftertouch: value = 0..127 */
+    PL_MIDIIN_POLY_AFTERTOUCH = 8, /* Poly Key Pressure: note/value 0..127 */
     /* Generischer Control Change 0..119 (note = CC-Nummer, value = CC-Wert). */
     PL_MIDIIN_CC = 9,
     /* WP-87b: Per-voice native expressions & choke (CLAP / MPE). */

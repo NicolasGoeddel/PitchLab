@@ -40,7 +40,8 @@ typedef enum {
  * ausschliesslich am Ende (vor PL_PARAM_COUNT) anhaengen und in der Tabelle
  * per Designated Initializer an dieselbe Stelle binden.
  */
-typedef enum {
+typedef enum
+{
     PL_PARAM_PITCH_SEMITONES = 0,
     PL_PARAM_FFT_SIZE,
     PL_PARAM_OVERSAMPLING,
