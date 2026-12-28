@@ -8,6 +8,8 @@
 #   make debug          Debug-Build nach build-dpf-debug
 #   make test           Core- + DPF-Tests bauen, ctest -L core ausfuehren
 #   make test-dpf       DPF-Tests (dpf_adapter/dpf_presets/dpf_viz) unter ASan/UBSan
+#   make validate       CLAP + VST3 (Level 5 headless) validieren
+#   make validate-strict CLAP fuzz + VST3 (Level 10 + Level 5 GUI) validieren
 #   make install        CLAP/VST3/LV2/Standalone nach $(DESTDIR)$(INSTALL_*)
 #   make uninstall      entfernt genau diese Artefakte
 #   make clean          Build-Verzeichnisse entfernen (build-dg/ bleibt unberuehrt)
@@ -60,7 +62,7 @@ DESTDIR      ?=
 # Standard-/Build-Ziele
 # --------------------------------------------------------------------------
 .PHONY: all build debug test install uninstall clean distclean help \
-        dpf install-dpf test-dpf _check_dpf_submodules \
+        dpf install-dpf test-dpf validate validate-strict _check_dpf_submodules \
         _check_artefacts _check_build_dir
 
 all: build
@@ -191,6 +193,13 @@ test-dpf: _check_dpf_submodules
 	$(CTEST) --test-dir "$(DPF_TEST_DIR)" \
 		-R "^(dpf_adapter|dpf_presets|dpf_viz)$$" --parallel $(TEST_JOBS) --output-on-failure
 
+# Lokale Plugin-Validierung (CLAP via clap-validator, VST3 via pluginval).
+validate: build
+	./scripts/validate_plugins.sh --build-dir "$(DPF_BUILD_DIR)"
+
+validate-strict: build
+	./scripts/validate_plugins.sh --strict --build-dir "$(DPF_BUILD_DIR)"
+
 # Alias: bisherige Aufrufe/Workflows bleiben gueltig.
 dpf: build
 install-dpf: install
@@ -216,6 +225,8 @@ help:
 	@echo "  make debug          Debug-Build -> build-dpf-debug/"
 	@echo "  make test           Core- + DPF-Tests bauen, ctest -L core"
 	@echo "  make test-dpf       dpf_adapter, dpf_presets, dpf_viz unter ASan/UBSan"
+	@echo "  make validate       CLAP + VST3 (Level 5 headless) validieren"
+	@echo "  make validate-strict CLAP fuzz + VST3 (Level 10 + Level 5 GUI) validieren"
 	@echo "  make install        CLAP/VST3/LV2/Standalone nach \$$(DESTDIR)\$$(INSTALL_*)"
 	@echo "  make uninstall      entfernt genau diese Artefakte"
 	@echo "  make dpf            Alias fuer 'make build'"

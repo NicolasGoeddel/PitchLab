@@ -27,6 +27,8 @@ make debug           # Debug build -> build-dpf-debug/
 make test            # Build with PL_BUILD_TESTS=ON and run ctest -L core (build-core/)
 make test NN=0       # Run core tests without neural formant mapping
 make test-dpf        # Run dpf_adapter, dpf_presets, dpf_viz under ASan/UBSan
+make validate        # Validate CLAP (clap-validator) and VST3 (pluginval L5 headless)
+make validate-strict # Strict validation: CLAP fuzz + VST3 L10 + VST3 L5 GUI (Xvfb)
 make install         # Install CLAP/VST3/LV2/Standalone into $(DESTDIR)$(INSTALL_*)
 make uninstall       # Remove installed artifacts
 make clean           # Remove build-dpf*/ and build-core/ (leaves build-dg/ intact)
@@ -133,16 +135,36 @@ Use `-DPL_RT_CHECK=OFF` when running `rt_guard` or `load_profile` under sanitize
 
 ## Host Compatibility Notes
 
-### pluginval
+### Plugin Validation (`clap-validator` & `pluginval`)
 
-If you have `pluginval` installed, validate the built bundles at strictness level 10:
+Run both CLAP and VST3 validators locally via [`scripts/validate_plugins.sh`](../scripts/validate_plugins.sh) (wrapped by `make validate` and `make validate-strict`):
 
 ```sh
-pluginval --strictness-level 10 --validate build-dpf/bin/PitchLab.vst3
-pluginval --strictness-level 10 --validate build-dpf/bin/PitchLab.lv2
+# Standard: clap-validator + pluginval v2 VST3 strictness level 5 (headless)
+make validate
+
+# Strict: adds CLAP fuzzing, VST3 strictness level 10, and VST3 level 5 GUI tests (Xvfb :110+)
+make validate-strict
+
+# Download pinned pluginval v2.0.0-beta3 into tmp/tools/pluginval/ if not installed
+./scripts/validate_plugins.sh --download-pluginval --build-dir build-dpf
 ```
 
-For headless environments, add `--skip-gui-tests`.
+Direct CLI invocations (v2 syntax):
+
+```sh
+# CLAP validation & fuzzing
+clap-validator validate --only-failed build-dpf/bin/PitchLab.clap
+clap-validator fuzz -j4 -d2m -l5 build-dpf/bin/PitchLab.clap
+
+# VST3 validation (pluginval v2)
+pluginval validate --strictness-level 5 --skip-gui-tests --timeout-ms 60000 build-dpf/bin/PitchLab.vst3
+pluginval validate --strictness-level 10 --skip-gui-tests --timeout-ms 120000 build-dpf/bin/PitchLab.vst3
+xvfb-run --server-num=110 --auto-servernum --server-args="-screen 0 1280x960x24" \
+  pluginval validate --strictness-level 5 --timeout-ms 90000 build-dpf/bin/PitchLab.vst3
+```
+
+Note: `pluginval` does not include an LV2 loader; use `lv2lint` separately for LV2 bundles.
 
 ### Carla Routing (VST3 and LV2)
 
