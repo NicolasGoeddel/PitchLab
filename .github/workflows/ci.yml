@@ -162,6 +162,8 @@ jobs:
   coverage:
     name: Code Coverage (C11 Core)
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -190,6 +192,7 @@ jobs:
             --exclude 'src/dsp/pl_formant_weights\.h' \
             --exclude 'src/dsp/pl_beatbox_weights\.h' \
             --txt coverage-report/summary.txt \
+            --json-summary coverage-report/summary.json \
             --html-details coverage-report/index.html
           cat coverage-report/summary.txt
           {
@@ -206,6 +209,68 @@ jobs:
           name: coverage-html
           path: coverage-report/
           retention-days: 14
+
+      - name: Publish coverage badge JSON (main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+
+          with open("coverage-report/summary.json", "r", encoding="utf-8") as f:
+              summary = json.load(f)
+
+          pct = float(summary["line_percent"])
+          if pct >= 85.0:
+              color = "brightgreen"
+          elif pct >= 75.0:
+              color = "green"
+          elif pct >= 65.0:
+              color = "yellowgreen"
+          elif pct >= 50.0:
+              color = "yellow"
+          else:
+              color = "red"
+
+          badge = {
+              "schemaVersion": 1,
+              "label": "C11 coverage",
+              "message": f"{pct:.1f}%",
+              "color": color,
+          }
+          with open("coverage-report/coverage.json", "w", encoding="utf-8") as f:
+              json.dump(badge, f, indent=2)
+              f.write("\n")
+          print(f"Generated badge: {badge['label']} = {badge['message']} ({badge['color']})")
+          PY
+
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          REMOTE="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+
+          if git ls-remote --exit-code --heads "$REMOTE" badges >/dev/null 2>&1; then
+            git clone --depth 1 --branch badges "$REMOTE" "$WORK/repo"
+          else
+            mkdir -p "$WORK/repo"
+            git -C "$WORK/repo" init
+            git -C "$WORK/repo" checkout --orphan badges
+            git -C "$WORK/repo" remote add origin "$REMOTE"
+          fi
+
+          cp coverage-report/coverage.json "$WORK/repo/coverage.json"
+          cd "$WORK/repo"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add coverage.json
+          if git diff --cached --quiet; then
+            echo "Coverage badge unchanged; skipping push."
+          else
+            MSG="$(python3 -c 'import json; d=json.load(open("coverage.json")); print(d["message"])')"
+            git commit -m "chore(badges): update C11 coverage badge (${MSG})"
+            git push origin HEAD:refs/heads/badges
+          fi
 
   format:
     name: Format Check (Changed Lines)

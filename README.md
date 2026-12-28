@@ -1,7 +1,8 @@
 # PitchLab
 
-[![CI](https://github.com/NicolasGoeddel/PitchLab/actions/workflows/ci.yml/badge.svg)](https://github.com/NicolasGoeddel/PitchLab/actions/workflows/ci.yml)
-[![Plugin Validation](https://github.com/NicolasGoeddel/PitchLab/actions/workflows/plugin-validation.yml/badge.svg)](https://github.com/NicolasGoeddel/PitchLab/actions/workflows/plugin-validation.yml)
+[![CI](https://github.com/NicolasGoeddel/PitchLab/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/NicolasGoeddel/PitchLab/actions/workflows/ci.yml)
+[![Plugin Validation](https://github.com/NicolasGoeddel/PitchLab/actions/workflows/plugin-validation.yml/badge.svg?branch=main)](https://github.com/NicolasGoeddel/PitchLab/actions/workflows/plugin-validation.yml)
+[![C11 Coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/NicolasGoeddel/PitchLab/badges/coverage.json)](https://github.com/NicolasGoeddel/PitchLab/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/NicolasGoeddel/PitchLab)](https://github.com/NicolasGoeddel/PitchLab/releases)
 [![License: AGPLv3](https://img.shields.io/badge/License-AGPLv3-blue.svg)](LICENSE)
 [![Formats](https://img.shields.io/badge/Formats-AU%20%7C%20CLAP%20%7C%20LV2%20%7C%20VST3%20%7C%20Standalone-informational)](#download--install)
